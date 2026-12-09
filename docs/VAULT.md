@@ -12,7 +12,7 @@ with a time limit, approval, emergency access, password rotation, history and an
 | Kind | Holds |
 |---|---|
 | **Sign-in** | username, domain, password, optional SSH key, note and one-time code secret |
-| **SSH key** | private key and passphrase |
+| **SSH key** | private key and passphrase (see [SSH keys](#ssh-keys)) |
 | **API token** | a token |
 | **Secure note** | text such as recovery codes, PINs or licence keys |
 
@@ -26,6 +26,27 @@ with the vault key (see [SECURITY.md](SECURITY.md)).
 - **One-time code secret:** paste the base32 secret or the `otpauth://` link of a two-factor sign-in.
   The vault then shows the current 6-digit code. The secret itself is never shown again.
 - **Editing** an entry changes only the secret fields you type in; the others stay as they are.
+
+## SSH keys
+
+The **SSH keys** tab lists every key in the vault with its type (Ed25519, RSA, ECDSA), size and **fingerprint**
+(the `SHA256:` value `ssh-keygen -l` prints), and has a **Public key** button that copies the line for an
+`authorized_keys` file. None of that is secret, so everyone who can see the entry sees it without a reason and
+without the private key being shown. The entry's details also give the command that installs the public key on a server.
+
+- **Generate key pair** (in the form of a new SSH key) makes an Ed25519 (recommended), RSA 4096 or ECDSA P-256 pair on the
+  server. The private key goes into the form once and is saved only when you save the entry; nothing is stored or
+  logged when it is generated (the activity log records that a pair was made, with its fingerprint). Anyone who may save
+  entries may generate keys, at most two at a time.
+- **Existing keys:** choose or drop a key file, or paste the key (OpenSSH and PEM formats). A key protected by a
+  passphrase needs the passphrase when it is saved, as for connections; an unreadable key is refused. (An entry whose
+  key could not be read when older entries were described shows *Unreadable key*.)
+- The key information is worked out when the private key is saved, and once the vault is unlocked for entries saved by
+  earlier versions. Replacing or clearing the private key updates or removes it.
+- A connection can use a key entry for SSH like any other entry, with the same check-out and approval rules.
+
+Not covered: finding which servers already accept a key, installing it for you, and key rotation (the password
+rotation below is for passwords). The install command is copied, not run.
 
 ## Showing and copying
 

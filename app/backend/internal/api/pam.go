@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/emremrangz/emremote/internal/auth"
+	"github.com/emremrangz/emremote/internal/keypair"
 	"github.com/emremrangz/emremote/internal/secrets"
 	"github.com/emremrangz/emremote/internal/sshhelper"
 	"github.com/emremrangz/emremote/internal/store"
@@ -106,6 +107,42 @@ func strengthOf(m secrets.Material) *int {
 	return &n
 }
 
+// recordKeyInfo stores what the secret's private key is (type, size, fingerprint, public key), or clears it when the
+// secret holds no key. A key that cannot be read is marked "unknown" so it is not tried again every minute.
+func (s *Server) recordKeyInfo(ctx context.Context, credID string, m secrets.Material) {
+	var err error
+	switch {
+	case m.PrivateKey == "":
+		err = s.store.SetKeyInfo(ctx, credID, "", 0, "", "")
+	default:
+		info, derr := keypair.Describe(m.PrivateKey, m.Passphrase)
+		if derr != nil {
+			err = s.store.SetKeyInfo(ctx, credID, "unknown", 0, "", "")
+		} else {
+			err = s.store.SetKeyInfo(ctx, credID, info.Type, info.Bits, info.Fingerprint, info.PublicKey)
+		}
+	}
+	if err != nil {
+		slog.Warn("record key information", "credential", credID, "error", err)
+	}
+}
+
+// backfillKeyInfo describes the keys saved before key information existed. It needs the vault unlocked.
+func (s *Server) backfillKeyInfo(ctx context.Context) {
+	list, err := s.store.CredentialsMissingKeyInfo(ctx, 50)
+	if err != nil {
+		slog.Warn("list entries without key information", "error", err)
+		return
+	}
+	for _, c := range list {
+		m, err := s.box.OpenMaterial("credential", c.ID, c.SecretEnc)
+		if err != nil {
+			continue
+		}
+		s.recordKeyInfo(ctx, c.ID, m)
+	}
+}
+
 // mergeMaterial overlays the non-empty fields of upd on cur.
 func mergeMaterial(cur, upd secrets.Material) secrets.Material {
 	set := func(dst *string, v string) {
@@ -138,6 +175,7 @@ func (s *Server) replaceCredentialSecret(ctx context.Context, c *store.Credentia
 	if err := s.store.SetCredentialSecret(ctx, c.ID, ct, m.Fields(), strengthOf(m)); err != nil {
 		return err
 	}
+	s.recordKeyInfo(ctx, c.ID, m)
 	if !m.Empty() {
 		vid := newUUID()
 		if vct, err := s.box.SealMaterial("credential_version", vid, m); err == nil {
@@ -230,6 +268,55 @@ func (s *Server) handleGetVaultEntry(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// ---- New SSH key pairs ----
+
+// keygen limits key generation: an RSA key takes seconds of one processor, and anyone allowed to save entries may ask.
+var keygen = make(chan struct{}, 2)
+
+// handleGenerateKey makes a new SSH key pair and returns it to the person who asked, once. Nothing is stored: the
+// private key is saved only if that person saves it in an entry.
+func (s *Server) handleGenerateKey(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Type    string `json:"type"`
+		Comment string `json:"comment"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	v := newValidator()
+	v.oneOf("type", req.Type, keypair.Ed25519, keypair.RSA, keypair.ECDSA)
+	comment := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(req.Comment))
+	if len([]rune(comment)) > 80 {
+		v.fail("comment", "At most 80 characters")
+	}
+	if !v.ok() {
+		writeValidation(w, v)
+		return
+	}
+	select {
+	case keygen <- struct{}{}:
+		defer func() { <-keygen }()
+	default:
+		writeError(w, http.StatusTooManyRequests, "busy", "Other keys are being generated. Try again in a moment.")
+		return
+	}
+	private, info, err := keypair.Generate(req.Type, comment)
+	if err != nil {
+		slog.Error("generate ssh key", "type", req.Type, "error", err)
+		writeError(w, http.StatusInternalServerError, "keygen_failed", "The key could not be generated.")
+		return
+	}
+	s.audit(r, "vault.keygen", "credential", "", info.Fingerprint, true, map[string]any{"type": info.Type, "bits": info.Bits})
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"private_key": private, "type": info.Type, "bits": info.Bits,
+		"fingerprint": info.Fingerprint, "public_key": info.PublicKey})
 }
 
 // ---- Reveal ----
@@ -922,6 +1009,7 @@ func (s *Server) vaultMaintenance(ctx context.Context) {
 	if !s.box.Unlocked() {
 		return
 	}
+	s.backfillKeyInfo(ctx)
 	due, err := s.store.RotationDue(ctx)
 	if err != nil {
 		slog.Warn("list due rotations", "error", err)

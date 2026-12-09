@@ -81,7 +81,8 @@ two-factor on, the code line follows. Clicking a line above lets you change it. 
 emremote restarts, so everyone signs in again after an update.
 
 Administrators set how long people stay signed in under **Settings → Sign-in sessions**: how long an unused
-sign-in lasts (changes apply at once) and the longest sign-in (applies to new sign-ins). A remote session that is open counts as activity. When a sign-in ends, an open tab
+sign-in lasts (changes apply at once) and the longest sign-in (applies to new sign-ins). A remote session that is open counts as activity and renews the sign-in
+while it is in use (for up to 7 days after signing in), so a long session is not cut off at the longest-sign-in limit. When a sign-in ends, an open tab
 goes back to the sign-in screen by itself within about 30 seconds.
 
 ## Two-factor authentication

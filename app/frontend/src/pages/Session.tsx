@@ -55,7 +55,9 @@ const RESOLUTIONS: Resolution[] = ["window", "monitor", "1280x720", "1600x900", 
 // Gateway status codes of a dropped connection (rather than a session ended on purpose): upstream timeout, upstream
 // not found (the socket was lost), upstream unavailable, and the browser's own receive timeout.
 const RETRY_CODES = new Set([0x0202, 0x0207, 0x0208, 0x0308]);
-const MAX_RETRIES = 3;
+// About 70 seconds of trying (1.5 s, 3 s, 4.5 s ... then every 10 s): long enough for Wi-Fi roaming or a VPN reconnecting.
+const MAX_RETRIES = 10;
+const retryDelay = (attempt: number) => Math.min(1500 * attempt, 10000);
 // The right-click paste hint is shown once per page, not once per session.
 let rightClickHinted = false;
 const MODIFIERS = new Set([0xffe1, 0xffe2, 0xffe3, 0xffe4, 0xffe7, 0xffe8, 0xffe9, 0xffea, 0xffeb, 0xffec, 0xfe03]);
@@ -337,10 +339,13 @@ function GatewaySessionView({ connectionId, active, embedded, onInfo, onActivate
         setRecording(!!r.recording);
       } catch (e) {
         // While reconnecting after a drop, the network may still be down: keep trying (not for a refusal by the server).
-        if (retriesRef.current > 0 && retriesRef.current < MAX_RETRIES && !(e instanceof ApiError && e.status < 500) && !cancelled) {
+        // A refusal by the server (sign-in ended, no permission, blocked target) is final; no answer at all (status 0) or a
+        // server error is not.
+        const retryable = !(e instanceof ApiError) || e.status === 0 || e.status >= 500;
+        if (retriesRef.current > 0 && retriesRef.current < MAX_RETRIES && retryable && !cancelled) {
           retriesRef.current += 1;
           setPhaseDetail(`The connection dropped. Reconnecting (${retriesRef.current} of ${MAX_RETRIES})…`);
-          window.setTimeout(() => setAttempt((a) => a + 1), 1500 * retriesRef.current);
+          window.setTimeout(() => setAttempt((a) => a + 1), retryDelay(retriesRef.current));
           return;
         }
         const msg = e instanceof ApiError && e.code === "target_not_allowed"
@@ -418,7 +423,7 @@ function GatewaySessionView({ connectionId, active, embedded, onInfo, onActivate
         connectedRef.current = false;
         setPhase("connecting");
         setPhaseDetail(`The connection dropped. Reconnecting (${retriesRef.current} of ${MAX_RETRIES})…`);
-        window.setTimeout(() => setAttempt((a) => a + 1), 1500 * retriesRef.current);
+        window.setTimeout(() => setAttempt((a) => a + 1), retryDelay(retriesRef.current));
         return true;
       };
       // A lost socket is reported by the tunnel (before it closes), not by the client.

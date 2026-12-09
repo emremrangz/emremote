@@ -258,13 +258,19 @@ type VaultFields struct {
 	RotationStatus       string     `json:"rotation_status"`
 	RotationError        string     `json:"rotation_error"`
 	PasswordStrength     *int       `json:"password_strength"`
+	// What a private key is. None of it is secret. KeyType is "unknown" for a key that could not be read.
+	KeyType        string `json:"key_type"`
+	KeyBits        int    `json:"key_bits"`
+	KeyFingerprint string `json:"key_fingerprint"`
+	PublicKey      string `json:"public_key"`
 }
 
 const credCols = `cr.id, cr.owner_id, cr.name, cr.username, cr.domain, cr.secret_enc, cr.secret_fields,
 	(SELECT count(*) FROM connections c WHERE c.credential_id = cr.id), cr.created_at, cr.updated_at,
 	cr.kind, cr.folder, cr.tags, cr.url, cr.description, cr.reveal_policy, cr.access_policy, cr.max_checkout_minutes,
 	cr.break_glass, cr.rotation_connection_id, cr.rotate_after_checkin, cr.rotation_interval_days, cr.secret_changed_at,
-	cr.rotated_at, cr.rotation_status, cr.rotation_error, cr.password_strength`
+	cr.rotated_at, cr.rotation_status, cr.rotation_error, cr.password_strength, cr.key_type, cr.key_bits, cr.key_fingerprint,
+	cr.public_key`
 
 func scanCredential(row pgx.Row) (*Credential, error) {
 	var c Credential
@@ -281,7 +287,7 @@ func credDest(c *Credential, strength **int16) []any {
 	return []any{&c.ID, &c.OwnerID, &c.Name, &c.Username, &c.Domain, &c.SecretEnc, &c.SecretFields, &c.UsageCount, &c.CreatedAt, &c.UpdatedAt,
 		&c.Kind, &c.Folder, &c.Tags, &c.URL, &c.Description, &c.RevealPolicy, &c.AccessPolicy, &c.MaxCheckoutMinutes,
 		&c.BreakGlass, &c.RotationConnectionID, &c.RotateAfterCheckin, &c.RotationIntervalDays, &c.SecretChangedAt,
-		&c.RotatedAt, &c.RotationStatus, &c.RotationError, strength}
+		&c.RotatedAt, &c.RotationStatus, &c.RotationError, strength, &c.KeyType, &c.KeyBits, &c.KeyFingerprint, &c.PublicKey}
 }
 
 func (c *Credential) finish(strength *int16) {
@@ -363,6 +369,23 @@ func (s *Store) SetCredentialSecret(ctx context.Context, id string, ct []byte, f
 	}
 	return execOne(ctx, s.pool, `UPDATE credentials SET secret_enc = $2, secret_fields = $3, password_strength = $4,
 		secret_changed_at = now(), updated_at = now() WHERE id = $1`, id, ct, fields, strength)
+}
+
+// SetKeyInfo records what the credential's private key is (all empty when it has none).
+func (s *Store) SetKeyInfo(ctx context.Context, id, keyType string, bits int, fingerprint, publicKey string) error {
+	return execOne(ctx, s.pool, `UPDATE credentials SET key_type = $2, key_bits = $3, key_fingerprint = $4, public_key = $5 WHERE id = $1`,
+		id, keyType, bits, fingerprint, publicKey)
+}
+
+// CredentialsMissingKeyInfo lists entries that hold a private key but have not been described yet (saved before key
+// information existed).
+func (s *Store) CredentialsMissingKeyInfo(ctx context.Context, limit int) ([]*Credential, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+credCols+` FROM credentials cr WHERE 'private_key' = ANY(cr.secret_fields) AND cr.key_type = ''
+		ORDER BY cr.created_at LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (*Credential, error) { return scanCredential(r) })
 }
 
 func (s *Store) DeleteCredential(ctx context.Context, id string) error {

@@ -1595,6 +1595,87 @@ check("audit log records session start and end", actions.has("session.start") &&
 const allAudit = JSON.stringify((await c.get(`/api/audit?limit=200`)).data);
 check("audit log never contains secrets", !allAudit.includes(TARGET_PASSWORD) && !allAudit.includes(ADMIN_PASSWORD));
 
+// ---- SSH keys in the vault: generate, describe, list ----
+{
+  const ks = Date.now().toString(36);
+  const { generateKeyPairSync, createHash } = await import("node:crypto");
+  const fingerprintOf = (publicKeyLine) => "SHA256:" + createHash("sha256").update(Buffer.from(publicKeyLine.split(" ")[1], "base64")).digest("base64").replace(/=+$/, "");
+  const ids = [];
+  const gen = await c.post("/api/vault/generate-key", { type: "ed25519", comment: "e2e" });
+  check("generate an Ed25519 key pair", gen.status === 200 && gen.data.type === "ssh-ed25519" && gen.data.bits === 256 && /^SHA256:/.test(gen.data.fingerprint) && gen.data.private_key.includes("BEGIN OPENSSH PRIVATE KEY") && gen.data.public_key.startsWith("ssh-ed25519 "), `status ${gen.status}`);
+  check("the fingerprint matches the public key", fingerprintOf(gen.data.public_key) === gen.data.fingerprint);
+  check("unknown key types and long comments are refused", (await c.post("/api/vault/generate-key", { type: "dsa" })).status === 422 && (await c.post("/api/vault/generate-key", { type: "ed25519", comment: "x".repeat(200) })).status === 422);
+  check("generating a key stores nothing", !JSON.stringify((await c.get("/api/vault")).data).includes(gen.data.fingerprint));
+  const gl = JSON.stringify((await c.get("/api/audit?action=vault.&limit=50")).data);
+  check("generating a key is in the activity log, without the key", gl.includes("vault.keygen") && gl.includes(gen.data.fingerprint) && !gl.includes("PRIVATE KEY"));
+
+  const mk = (name, key, passphrase = "") => c.post("/api/credentials", { name, username: "tester", domain: "", kind: "ssh_key", secret: { mode: "set", private_key: key, passphrase } });
+  const k1 = await mk(`e2e-key-${ks}`, gen.data.private_key);
+  ids.push(k1.data?.id);
+  check("an SSH key entry shows its type, size, fingerprint and public key", k1.status === 201 && k1.data.key_type === "ssh-ed25519" && k1.data.key_bits === 256 && k1.data.key_fingerprint === gen.data.fingerprint && k1.data.public_key === gen.data.public_key, `status ${k1.status} ${k1.data?.key_fingerprint}`);
+  check("the private key is not in the answer or the list", !JSON.stringify(k1.data).includes("PRIVATE KEY") && !JSON.stringify((await c.get("/api/vault")).data).includes("PRIVATE KEY"));
+  const listed = (await c.get("/api/vault")).data.find((e) => e.id === k1.data?.id);
+  check("the vault list carries the key information", listed?.key_fingerprint === gen.data.fingerprint && listed?.kind === "ssh_key");
+
+  // An RSA key in the old PEM format and a protected one (made by node, not by emremote).
+  const rsa = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs1", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
+  const k2 = await mk(`e2e-rsa-${ks}`, rsa.privateKey);
+  ids.push(k2.data?.id);
+  check("an RSA key in PEM format is described", k2.data?.key_type === "ssh-rsa" && k2.data?.key_bits === 2048 && /^SHA256:/.test(k2.data?.key_fingerprint ?? ""), JSON.stringify([k2.status, k2.data?.key_type]));
+  const rsaEnc = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs1", format: "pem", cipher: "aes-256-cbc", passphrase: "open sesame" }, publicKeyEncoding: { type: "spki", format: "pem" } });
+  const k3 = await mk(`e2e-rsa-enc-${ks}`, rsaEnc.privateKey, "open sesame");
+  ids.push(k3.data?.id);
+  check("a key protected by a passphrase is described when the passphrase is given", k3.data?.key_type === "ssh-rsa", JSON.stringify([k3.status, k3.data?.key_type]));
+  const k4 = await mk(`e2e-rsa-enc2-${ks}`, rsaEnc.privateKey, "");
+  ids.push(k4.data?.id);
+  check("a protected key without its passphrase is refused, as for connections", k4.status === 422 && !!k4.data?.error, JSON.stringify([k4.status, k4.data?.error?.code]));
+
+  // Editing keeps the key information; replacing the key changes it; clearing the secret removes it.
+  const upd = (id, body) => c.put(`/api/credentials/${id}`, { name: `e2e-key-${ks}`, username: "tester", domain: "", kind: "ssh_key", ...body });
+  const keep = await upd(k1.data.id, { secret: { mode: "keep" }, folder: "E2E/Keys" });
+  check("renaming or moving a key entry keeps its key information", keep.status === 200 && keep.data.key_fingerprint === gen.data.fingerprint && keep.data.folder === "E2E/Keys");
+  const gen2 = await c.post("/api/vault/generate-key", { type: "ecdsa" });
+  const swapped = await upd(k1.data.id, { secret: { mode: "merge", private_key: gen2.data.private_key } });
+  check("replacing the key updates the fingerprint", swapped.status === 200 && swapped.data.key_fingerprint === gen2.data.fingerprint && swapped.data.key_type === "ecdsa-sha2-nistp256" && swapped.data.key_bits === 256, JSON.stringify([swapped.status, swapped.data?.key_type]));
+  const cleared = await upd(k1.data.id, { secret: { mode: "clear" } });
+  check("clearing the secret removes the key information", cleared.status === 200 && cleared.data.key_type === "" && cleared.data.key_fingerprint === "" && cleared.data.public_key === "");
+
+  // A member who may save entries can generate keys; one who may not cannot.
+  const mname = `key-m-${ks}`, mpass = `Key-${ks}-pw1x`;
+  await c.post("/api/users", { username: mname, password: mpass, role: "member", team_id: null, permissions: ["credentials.manage"], inventory_mode: "none", device_ids: [], group_ids: [] });
+  const nname = `key-n-${ks}`;
+  await c.post("/api/users", { username: nname, password: mpass, role: "member", team_id: null, permissions: [], inventory_mode: "none", device_ids: [], group_ids: [] });
+  const mm = new Client(), nn = new Client();
+  mm.csrf = (await mm.post("/api/auth/login", { username: mname, password: mpass })).data?.csrf_token ?? "";
+  nn.csrf = (await nn.post("/api/auth/login", { username: nname, password: mpass })).data?.csrf_token ?? "";
+  check("members with the save-credentials permission can generate keys, others cannot", (await mm.post("/api/vault/generate-key", { type: "ed25519" })).status === 200 && (await nn.post("/api/vault/generate-key", { type: "ed25519" })).status === 403);
+  for (const id of ids) if (id) await c.del(`/api/credentials/${id}`);
+  for (const u of (await c.get("/api/users")).data) if ([mname, nname].includes(u.username)) await c.del(`/api/users/${u.id}?keep_inventory=false`);
+}
+
+// ---- A sign-in with a remote session open is renewed ----
+{
+  const limits = (await c.get("/api/settings/sessions")).data;
+  const rs = Date.now().toString(36);
+  const dev = await c.post("/api/devices", { name: `renew-${rs}`, hostname: "", address: TARGET_HOST, os: "linux", device_type: "server", description: "", notes: "", tags: [], group_ids: [], favorite: false });
+  const conn = await c.post(`/api/devices/${dev.data.id}/connections`, { name: "SSH", protocol: "ssh", port: 12222, username: "tester", domain: "", credential_id: null, settings: {}, secret: { mode: "set", password: TARGET_PASSWORD } });
+  const set = await c.put("/api/settings/sessions", { idle_minutes: 5, ttl_minutes: 15 });
+  const f = new Client();
+  f.csrf = (await f.post("/api/auth/login", { username: ADMIN_USER, password: ADMIN_PASSWORD })).data?.csrf_token ?? "";
+  const mine = async () => (await f.get("/api/auth/sessions")).data.find((x) => x.current);
+  const before = await mine();
+  const lifetime = (x) => (new Date(x.expires_at) - new Date(x.created_at)) / 60000;
+  check("a new sign-in lasts the longest sign-in (15 minutes here)", set.status === 200 && Math.abs(lifetime(before) - 15) < 0.5, `${lifetime(before).toFixed(2)} min`);
+  // The gateway checks every minute: hold a terminal session open for longer than that.
+  const held = await openSession(f, conn.data.id, { seconds: 80 });
+  const after = await mine();
+  check("a sign-in with a remote session open is renewed past its first end", held.engine === "terminal" && lifetime(after) > 15.5, `${lifetime(after).toFixed(2)} min, ${held.engine}`);
+  check("the browser's cookie follows: every answer carries the current end of the sign-in", (await fetch(BASE + "/api/auth/session", { headers: { Cookie: [...f.cookies].map(([k, v]) => `${k}=${v}`).join("; ") } })).headers.get("set-cookie")?.includes("Expires=") === true);
+  await c.put("/api/settings/sessions", { idle_minutes: limits.idle_minutes, ttl_minutes: limits.ttl_minutes });
+  await f.post("/api/auth/logout");
+  await c.del(`/api/devices/${dev.data.id}`);
+}
+
 // Cleanup
 const delRes = await c.del(`/api/devices/${devId}`);
 check("delete device (cascade)", delRes.status === 204);

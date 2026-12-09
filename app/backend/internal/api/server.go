@@ -177,10 +177,25 @@ func (s *Server) Background(ctx context.Context) {
 	}
 }
 
+// longestOpenSignIn is how long after signing in a sign-in with a remote session open is renewed, at most (the
+// "longest sign-in" setting applies instead when it is longer).
+const longestOpenSignIn = 7 * 24 * time.Hour
+
+// renewedExpiry is when a sign-in that is in use now should end: a full "longest sign-in" from now, but never later
+// than longestOpenSignIn (or the setting, if longer) after the person signed in.
+func renewedExpiry(created, now time.Time, ttl time.Duration) time.Time {
+	want := now.Add(ttl)
+	if ceiling := created.Add(max(ttl, longestOpenSignIn)); want.After(ceiling) {
+		return ceiling
+	}
+	return want
+}
+
 // syncTunnelSessions ties live remote sessions to the browser session that
 // opened them: an active tunnel counts as activity (so a long RDP session does
-// not idle-expire the user), and a revoked or absolutely expired browser
-// session terminates its tunnels.
+// not idle-expire the user) and renews the sign-in (so it is not cut at the
+// longest-sign-in limit while someone is working in it), and a revoked or
+// expired browser session terminates its tunnels.
 func (s *Server) syncTunnelSessions(ctx context.Context) {
 	seen := map[string]bool{}
 	for _, a := range s.tunnels.list() {
@@ -195,7 +210,7 @@ func (s *Server) syncTunnelSessions(ctx context.Context) {
 			continue
 		}
 		if err == nil {
-			_ = s.store.TouchSession(ctx, a.sessionID)
+			_ = s.store.RenewSession(ctx, a.sessionID, renewedExpiry(sess.CreatedAt, time.Now(), s.limits().TTL))
 		}
 	}
 }
@@ -319,6 +334,7 @@ func (s *Server) Handler() http.Handler {
 	a("DELETE /api/credentials/{id}", s.credential(s.handleDeleteCredential))
 
 	// Privileged access vault (access is checked per entry, see pam.go).
+	a("POST /api/vault/generate-key", s.withPerm(creds, s.handleGenerateKey))
 	a("GET /api/vault", s.handleListVault)
 	a("GET /api/vault/policy", s.handleGetVaultPolicy)
 	a("GET /api/vault/health", s.handleVaultHealth)

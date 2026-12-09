@@ -39,6 +39,7 @@ import { Select } from "@/components/ui/Select";
 import { MenuContent, MenuItem, MenuSeparator } from "@/components/ui/Menu";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { CredentialFormDialog } from "@/components/CredentialForm";
+import { PublicKeyBox, authorizedKeysLine, keyLabel } from "@/components/PublicKey";
 import { useToast } from "@/components/ui/Toast";
 import { ApiError, del, errorMessage, get, post, put } from "@/lib/api";
 import { useAccess } from "@/lib/auth";
@@ -47,7 +48,7 @@ import { durationLabel, fieldLabels, kindLabels, strengthLabels, timeLeft } from
 import { dateTime as formatDateTime, relativeTime as formatRelative } from "@/lib/format";
 import type { VaultEntry, VaultEntryDetail, VaultGrant, VaultHealth, VaultKind, VaultRequest, VaultReveal } from "@/lib/types";
 
-type Tab = "entries" | "requests" | "health";
+type Tab = "entries" | "keys" | "requests" | "health";
 
 const kindIcons: Record<VaultKind, typeof KeyRound> = { login: KeyRound, ssh_key: FileKey2, api_token: KeyRound, note: StickyNote };
 
@@ -489,7 +490,20 @@ function DetailsDialog({ entryId, onClose, onRevealVersion }: { entryId: string 
             {e.password_strength !== null && <Info label="Strength">{strengthLabels[e.password_strength]}</Info>}
           </dl>
 
-          {e.access === "manage" && (
+          {e.key_type && (
+            <section>
+              <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold">
+                <FileKey2 className="h-4 w-4" /> SSH key
+              </h3>
+              {e.key_type === "unknown" ? (
+                <p className="text-sm text-muted">This key could not be read, so its fingerprint is not known. Replace it with a key in OpenSSH or PEM format.</p>
+              ) : (
+                <PublicKeyBox name={e.name} type={e.key_type} bits={e.key_bits} fingerprint={e.key_fingerprint} publicKey={e.public_key} />
+              )}
+            </section>
+          )}
+
+          {e.access === "manage" && e.kind === "login" && (
             <section>
               <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold">
                 <RefreshCw className="h-4 w-4" /> Password changes
@@ -703,7 +717,7 @@ function SharingEditor({ entry, onSaved }: { entry: VaultEntry; onSaved: () => v
 
 // ---- Entries ----
 
-function EntriesTab({ onEdit }: { onEdit: (e: VaultEntry) => void }) {
+function EntriesTab({ onEdit, only, onNew }: { onEdit: (e: VaultEntry) => void; only?: "keys"; onNew?: () => void }) {
   const { user, can } = useAccess();
   const { data, isLoading, error, refetch } = useVault();
   const toast = useToast();
@@ -729,13 +743,17 @@ function EntriesTab({ onEdit }: { onEdit: (e: VaultEntry) => void }) {
     const s = q.trim().toLowerCase();
     return (data ?? []).filter(
       (e) =>
+        (only !== "keys" || e.kind === "ssh_key" || !!e.key_type) &&
         (!folder || e.folder === folder || e.folder.startsWith(folder + "/")) &&
-        (!s || [e.name, e.username, e.folder, e.url, e.description, ...e.tags].some((x) => x.toLowerCase().includes(s))),
+        (!s || [e.name, e.username, e.folder, e.url, e.description, e.key_fingerprint, e.key_type, ...e.tags].some((x) => x.toLowerCase().includes(s))),
     );
-  }, [data, q, folder]);
+  }, [data, q, folder, only]);
 
   if (isLoading) return <PageLoader />;
   if (error) return <ErrorState error={error} onRetry={refetch} />;
+
+  // On the SSH keys tab with no key stored at all (rather than a search that finds none).
+  const noKeysYet = only === "keys" && !(data ?? []).some((x) => x.kind === "ssh_key" || !!x.key_type);
 
   const checkin = async (e: VaultEntry) => {
     try {
@@ -784,10 +802,26 @@ function EntriesTab({ onEdit }: { onEdit: (e: VaultEntry) => void }) {
       </div>
       <div className="card overflow-hidden">
         {list.length === 0 ? (
-          <EmptyState icon={<KeyRound className="h-5 w-5" />} title={data!.length ? "Nothing matches" : "The vault is empty"}>
-            {data!.length
-              ? "Try another search or folder."
-              : "Store sign-ins, SSH keys, API tokens and secure notes. Connections can use an entry to sign in without anyone seeing the password."}
+          <EmptyState
+            icon={only === "keys" ? <FileKey2 className="h-5 w-5" /> : <KeyRound className="h-5 w-5" />}
+            title={noKeysYet ? "No SSH keys yet" : data!.length ? "Nothing matches" : "The vault is empty"}
+          >
+            {noKeysYet ? (
+              <>
+                Store a private key you already have, or generate a new key pair. The vault shows each key's type, fingerprint and public key without revealing the private key.
+                {onNew && (
+                  <span className="mt-3 block">
+                    <Button variant="primary" icon={<Plus className="h-4 w-4" />} onClick={onNew}>
+                      New SSH key
+                    </Button>
+                  </span>
+                )}
+              </>
+            ) : data!.length ? (
+              "Try another search or folder."
+            ) : (
+              "Store sign-ins, SSH keys, API tokens and secure notes. Connections can use an entry to sign in without anyone seeing the password."
+            )}
           </EmptyState>
         ) : (
           <ul className="divide-y divide-border">
@@ -809,7 +843,7 @@ function EntriesTab({ onEdit }: { onEdit: (e: VaultEntry) => void }) {
                       {e.name} <StrengthMeter value={e.password_strength} />
                     </p>
                     <p className="truncate text-xs text-subtle">
-                      {[e.username && (e.domain ? `${e.domain}\\${e.username}` : e.username), e.folder && <span key="f"><Folder className="mb-0.5 mr-0.5 inline h-3 w-3" />{e.folder}</span>, kindLabels[e.kind]]
+                      {[e.key_type && (e.key_type === "unknown" ? keyLabel(e.key_type, 0) : `${keyLabel(e.key_type, e.key_bits)} · ${e.key_fingerprint}`), e.username && (e.domain ? `${e.domain}\\${e.username}` : e.username), e.folder && <span key="f"><Folder className="mb-0.5 mr-0.5 inline h-3 w-3" />{e.folder}</span>, kindLabels[e.kind]]
                         .filter(Boolean)
                         .reduce<ReactNode[]>((acc, x, i) => (i ? [...acc, " · ", x] : [x]), [])}
                       {e.tags.length > 0 && ` · ${e.tags.join(", ")}`}
@@ -817,6 +851,7 @@ function EntriesTab({ onEdit }: { onEdit: (e: VaultEntry) => void }) {
                   </button>
                   <div className="flex flex-wrap items-center gap-1">
                     {e.username && <QuickCopy label="User" title={`Copy the username of ${e.name}`} onCopy={() => copied(e.username, `Username of ${e.name}`)} />}
+                    {e.public_key && <QuickCopy label="Public key" title={`Copy the public key of ${e.name}`} onCopy={() => copied(authorizedKeysLine(e.public_key, e.name), `Public key of ${e.name}`)} />}
                     {field && canReveal && e.secret_fields.includes(field) && (
                       <QuickCopy
                         label={fieldLabels[field]}
@@ -1076,8 +1111,9 @@ export default function VaultPage() {
   const vault = useVault();
   const requests = useVaultRequests();
   const [params, setParams] = useSearchParams();
-  const tab = (["entries", "requests", "health"].includes(params.get("tab") ?? "") ? params.get("tab") : "entries") as Tab;
-  const [form, setForm] = useState<{ open: boolean; entry?: VaultEntry }>({ open: false });
+  const tab = (["entries", "keys", "requests", "health"].includes(params.get("tab") ?? "") ? params.get("tab") : "entries") as Tab;
+  const [form, setForm] = useState<{ open: boolean; entry?: VaultEntry; kind?: VaultKind }>({ open: false });
+  const keyCount = (vault.data ?? []).filter((e) => e.kind === "ssh_key" || !!e.key_type).length;
   const pending = (requests.data ?? []).filter((r) => r.status === "pending").length;
   const manages = (vault.data ?? []).some((e) => e.access === "manage");
   const canCreate = isAdmin || can("credentials.manage");
@@ -1089,8 +1125,8 @@ export default function VaultPage() {
         description="Privileged sign-ins, keys, tokens and notes. Every view, copy, check-out and change is in the activity log."
         actions={
           canCreate && (
-            <Button variant="primary" icon={<Plus className="h-4 w-4" />} onClick={() => setForm({ open: true })}>
-              New entry
+            <Button variant="primary" icon={<Plus className="h-4 w-4" />} onClick={() => setForm({ open: true, kind: tab === "keys" ? "ssh_key" : undefined })}>
+              {tab === "keys" ? "New SSH key" : "New entry"}
             </Button>
           )
         }
@@ -1098,6 +1134,10 @@ export default function VaultPage() {
       <div className="mb-5 flex gap-1 overflow-x-auto border-b border-border" role="tablist" aria-label="Vault sections">
         <TabButton active={tab === "entries"} onClick={() => go("entries")}>
           <KeyRound className="h-3.5 w-3.5" /> Entries
+        </TabButton>
+        <TabButton active={tab === "keys"} onClick={() => go("keys")}>
+          <FileKey2 className="h-3.5 w-3.5" /> SSH keys
+          {keyCount > 0 && <span className="rounded-full bg-surface-3 px-1.5 text-2xs font-medium text-muted">{keyCount}</span>}
         </TabButton>
         <TabButton active={tab === "requests"} onClick={() => go("requests")} count={isAdmin ? pending : undefined}>
           <Inbox className="h-3.5 w-3.5" /> Requests
@@ -1110,10 +1150,11 @@ export default function VaultPage() {
       </div>
       <div role="tabpanel">
         {tab === "entries" && <EntriesTab onEdit={(entry) => setForm({ open: true, entry })} />}
+        {tab === "keys" && <EntriesTab only="keys" onEdit={(entry) => setForm({ open: true, entry })} onNew={canCreate ? () => setForm({ open: true, kind: "ssh_key" }) : undefined} />}
         {tab === "requests" && <RequestsTab />}
         {tab === "health" && <HealthTab />}
       </div>
-      <CredentialFormDialog open={form.open} onOpenChange={(o) => setForm((s) => ({ ...s, open: o }))} credential={form.entry} />
+      <CredentialFormDialog open={form.open} onOpenChange={(o) => setForm((s) => ({ ...s, open: o }))} credential={form.entry} initialKind={form.kind} />
     </>
   );
 }

@@ -272,6 +272,11 @@ export interface Credential {
   rotation_status: "" | "ok" | "unverified" | "failed";
   rotation_error: string;
   password_strength: number | null;
+  /** What a private key is (not secret). key_type is "unknown" for a key that could not be read; empty without a key. */
+  key_type: string;
+  key_bits: number;
+  key_fingerprint: string;
+  public_key: string;
 }
 
 export interface VaultCheckout {

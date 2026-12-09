@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.1.24 (2026-12-09)
+
+- **SSH keys in the vault.** A new **SSH keys** tab lists every key with its type, size and fingerprint and has a
+  **Public key** button; the entry's details show the public key and the command that installs it on a server (none of
+  it is secret, so no reason is asked). **Generate key pair** in the form makes an Ed25519, RSA 4096 or ECDSA key on the
+  server and returns it once, to be saved with the entry. Keys saved by earlier versions are described once the vault is
+  unlocked. See [docs/VAULT.md](docs/VAULT.md#ssh-keys).
+- **A sign-in is no longer cut off while a remote session is in use.** The longest-sign-in limit (12 hours by default)
+  ended the sign-in and every remote session of it even when someone was working in one. A sign-in with a remote
+  session open is now renewed every minute, for up to 7 days after signing in (or the setting, if longer), and the
+  browser's cookie follows.
+- **Reconnecting after a dropped connection now works for longer.** A network error while reconnecting was treated as a
+  refusal, and the retries lasted about nine seconds. RDP and VNC sessions now retry for about a minute, which covers
+  Wi-Fi roaming and a VPN reconnecting.
+- **Security: built with Go 1.26.11.** Earlier builds contained a vulnerability in Go's `net/http` (GO-2026-6859).
+- **WebSocket library moved to the fix for GO-2026-6278** (a weak random mask key in gorilla/websocket). Only programs that
+  connect as a WebSocket *client* are affected and emremote never does, but the vulnerability scan flagged it. The fix is
+  a commit after 1.5.3 because the library has no newer release.
+- Dependency updates: pgx 5.13.0, sftp 1.13.13, x/crypto 0.59.0, Node 22.23.5, and frontend packages (react-query,
+  react-router, vite, postcss, autoprefixer, typescript-eslint).
+
 ## 0.1.23 (2026-11-19)
 
 - **Right-click in RDP no longer asks for clipboard access, and no longer waits.** Since 0.1.22 a right click asked

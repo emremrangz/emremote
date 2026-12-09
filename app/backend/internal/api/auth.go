@@ -128,6 +128,12 @@ func (s *Server) requireAuthTouch(next http.HandlerFunc, touch bool) http.Handle
 				return
 			}
 		}
+		// The cookie ends when the sign-in did at the start. A sign-in that was renewed (a remote session was open) lasts
+		// longer, so every answer hands the browser the current end. A handler that signs out or starts another
+		// sign-in sets its own cookie after this one, which is the one the browser keeps.
+		if c, cerr := r.Cookie(s.cookieName()); cerr == nil && c.Value != "" {
+			s.setSessionCookie(w, c.Value, sess.ExpiresAt)
+		}
 		ctx := context.WithValue(r.Context(), ctxUser, user)
 		ctx = context.WithValue(ctx, ctxSession, sess)
 		next(w, r.WithContext(ctx))

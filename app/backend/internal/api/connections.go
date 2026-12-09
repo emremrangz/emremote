@@ -540,6 +540,12 @@ func (s *Server) handleCreateCredential(w http.ResponseWriter, r *http.Request) 
 	if versionCT != nil {
 		s.addVersion(r.Context(), c.ID, versionID, versionCT, m.Fields(), "saved", u.Username)
 	}
+	if m.PrivateKey != "" {
+		s.recordKeyInfo(r.Context(), c.ID, m)
+		if again, err := s.store.GetCredential(r.Context(), c.ID); err == nil {
+			c = again
+		}
+	}
 	c.CanManage = true
 	s.audit(r, "credential.create", "credential", c.ID, c.Name, true, map[string]any{"stored_secrets": c.SecretFields,
 		"kind": c.Kind, "access_policy": c.AccessPolicy, "reveal_policy": c.RevealPolicy})

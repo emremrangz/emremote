@@ -6,6 +6,7 @@
 #   tests/stack.sh smoke      run tests/e2e/smoke.mjs against it (the first run also creates the administrator)
 #   tests/stack.sh browser    run tests/e2e/browser.mjs (Chromium via Playwright; takes about half an hour)
 #   tests/stack.sh recording   run tests/e2e/recording.mjs (records an SSH session and plays it back)
+#   tests/stack.sh vaultkeys  run tests/e2e/vaultkeys.mjs (SSH keys in the vault: tab, generate, list, details)
 #   tests/stack.sh workspace  run tests/e2e/workspace.mjs (New session picker, hidden toolbar)
 #   tests/stack.sh terminal   run tests/e2e/terminal.mjs (the built-in SSH terminal: typing, paste into nano, copy, recording)
 #   tests/stack.sh clipboard  run tests/e2e/clipboard.mjs (paste with and without the browser's clipboard read access)
@@ -65,6 +66,9 @@ terminal)
 clipboard)
   cp tests/e2e/clipboard.mjs "$P/pw/"
   docker run --rm --ipc=host -v "$P/pw:/w" -v "$P:/s" -w /w -e EMREMOTE_URL="https://$IP:8443" -e ADMIN_PASSWORD="$(cat "$P/admin_pw")" -e TARGET_HOST="$IP" -e TARGET_PASSWORD="$(cat "$P/target_pw")" -e CA_SPKI="$(cat "$P/spki")" mcr.microsoft.com/playwright:v1.48.2-noble node clipboard.mjs 2>&1 | grep -E "FAIL|PASS|passed|PAGEERR|Error|permission" ;;
+vaultkeys)
+  cp tests/e2e/vaultkeys.mjs "$P/pw/"; mkdir -p "$P/shots"
+  docker run --rm --ipc=host -v "$P/pw:/w" -v "$P:/s" -w /w -e EMREMOTE_URL="https://$IP:8443" -e ADMIN_PASSWORD="$(cat "$P/admin_pw")" -e CA_SPKI="$(cat "$P/spki")" mcr.microsoft.com/playwright:v1.48.2-noble node vaultkeys.mjs 2>&1 | grep -E "FAIL|PASS|passed|PAGEERR|Error" ;;
 workspace)
   cp tests/e2e/workspace.mjs "$P/pw/"; mkdir -p "$P/shots"; rm -f "$P/drop-now"
   # The test asks for a network drop by writing drop-now: restarting the proxy cuts the session's WebSocket.

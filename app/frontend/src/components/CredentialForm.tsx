@@ -1,4 +1,6 @@
 import { KeyFileInput } from "./KeyFileInput";
+import { KeyGenerator, type GeneratedKey } from "./KeyGenerator";
+import { PublicKeyBox } from "./PublicKey";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { ChevronDown, Dices, Eye, EyeOff, KeyRound } from "lucide-react";
 import clsx from "clsx";
@@ -94,10 +96,13 @@ export function CredentialFormDialog({
   open,
   onOpenChange,
   credential,
+  initialKind = "login",
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   credential?: Credential;
+  /** The kind a new entry starts as. */
+  initialKind?: VaultKind;
 }) {
   const { isAdmin, user } = useAccess();
   const policy = useVaultPolicy();
@@ -113,6 +118,8 @@ export function CredentialFormDialog({
   const [description, setDescription] = useState("");
   const [password, setPassword] = useState("");
   const [privateKey, setPrivateKey] = useState("");
+  // A key pair made in this form: shown with its public key until the entry is saved.
+  const [generated, setGenerated] = useState<GeneratedKey | null>(null);
   const [passphrase, setPassphrase] = useState("");
   const [token, setToken] = useState("");
   const [note, setNote] = useState("");
@@ -136,7 +143,8 @@ export function CredentialFormDialog({
   useEffect(() => {
     if (!open) return;
     setName(credential?.name ?? "");
-    setKind(credential?.kind ?? "login");
+    setKind(credential?.kind ?? initialKind);
+    setGenerated(null);
     setUsername(credential?.username ?? "");
     setDomain(credential?.domain ?? "");
     setFolder(credential?.folder ?? "");
@@ -159,7 +167,7 @@ export function CredentialFormDialog({
     setReplace(!credential);
     setErrors({});
     setFormError("");
-  }, [open, credential]);
+  }, [open, credential, initialKind]);
 
   const folders = useMemo(() => [...new Set((vault.data ?? []).map((e) => e.folder).filter(Boolean))].sort(), [vault.data]);
   const tagSuggestions = useMemo(() => [...new Set((vault.data ?? []).flatMap((e) => e.tags))].sort(), [vault.data]);
@@ -267,8 +275,37 @@ export function CredentialFormDialog({
     ) : kind === "ssh_key" ? (
       <>
         <Field label="Private key">
-          <KeyFileInput value={privateKey} onChange={setPrivateKey} error={errors["secret.private_key"]} />
+          <KeyFileInput
+            value={privateKey}
+            onChange={(v) => {
+              setPrivateKey(v);
+              setGenerated(null);
+            }}
+            error={errors["secret.private_key"]}
+          />
+          {!privateKey.trim() && (
+            <KeyGenerator
+              comment={name}
+              onGenerated={(k) => {
+                setPrivateKey(k.private_key);
+                setPassphrase("");
+                setGenerated(k);
+              }}
+            />
+          )}
         </Field>
+        {generated && (
+          <div className="rounded-md border border-border bg-surface-2/40 p-3">
+            <p className="mb-2 text-xs text-muted">New key pair. The private key is saved with this entry; put the public key on the servers it should open.</p>
+            <PublicKeyBox name={name || "emremote"} type={generated.type} bits={generated.bits} fingerprint={generated.fingerprint} publicKey={generated.public_key} />
+          </div>
+        )}
+        {!generated && credential?.key_fingerprint && !privateKey.trim() && (
+          <div className="rounded-md border border-border bg-surface-2/40 p-3">
+            <p className="mb-2 text-xs text-muted">The stored key. Choose another private key above to replace it.</p>
+            <PublicKeyBox name={credential.name} type={credential.key_type} bits={credential.key_bits} fingerprint={credential.key_fingerprint} publicKey={credential.public_key} />
+          </div>
+        )}
         <Field label="Key passphrase" optional error={errors["secret.passphrase"]}>
           <PasswordInput value={passphrase} onChange={setPassphrase} placeholder={keepHint ?? "Only if the key has one"} />
         </Field>
@@ -333,14 +370,22 @@ export function CredentialFormDialog({
         </div>
 
         {editing && !replace ? (
-          <div className="flex items-center justify-between rounded-lg border border-border bg-surface-2/50 px-4 py-3 text-sm">
-            <span className="flex items-center gap-2 text-muted">
-              <KeyRound className="h-4 w-4 text-success" />
-              {credential!.secret_fields.length ? `Stored: ${credential!.secret_fields.map((f) => fieldLabels[f] ?? f).join(", ")}` : "No secret stored"}
-            </span>
-            <Button size="sm" onClick={() => setReplace(true)}>
-              Change secret
-            </Button>
+          <div className="space-y-3">
+            <div className="flex items-center justify-between rounded-lg border border-border bg-surface-2/50 px-4 py-3 text-sm">
+              <span className="flex items-center gap-2 text-muted">
+                <KeyRound className="h-4 w-4 text-success" />
+                {credential!.secret_fields.length ? `Stored: ${credential!.secret_fields.map((f) => fieldLabels[f] ?? f).join(", ")}` : "No secret stored"}
+              </span>
+              <Button size="sm" onClick={() => setReplace(true)}>
+                Change secret
+              </Button>
+            </div>
+            {credential!.key_fingerprint && credential!.key_type !== "unknown" && (
+              <div className="rounded-md border border-border bg-surface-2/40 p-3">
+                <p className="mb-2 text-xs text-muted">The stored key.</p>
+                <PublicKeyBox name={credential!.name} type={credential!.key_type} bits={credential!.key_bits} fingerprint={credential!.key_fingerprint} publicKey={credential!.public_key} />
+              </div>
+            )}
           </div>
         ) : (
           <>

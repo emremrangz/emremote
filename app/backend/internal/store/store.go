@@ -190,6 +190,13 @@ func (s *Store) TouchSession(ctx context.Context, id string) error {
 	return err
 }
 
+// RenewSession records activity like TouchSession and moves the end of the sign-in to expires when that is later (it
+// never shortens one).
+func (s *Store) RenewSession(ctx context.Context, id string, expires time.Time) error {
+	_, err := s.pool.Exec(ctx, `UPDATE sessions SET last_seen_at = now(), expires_at = GREATEST(expires_at, $2) WHERE id = $1`, id, expires)
+	return err
+}
+
 func (s *Store) DeleteSession(ctx context.Context, id string) error {
 	_, err := s.pool.Exec(ctx, `DELETE FROM sessions WHERE id = $1`, id)
 	return err

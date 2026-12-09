@@ -235,6 +235,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   "vault.created": "Password vault created",
   "vault.migrated": "Saved passwords moved into the vault",
   "vault.reveal": "Vault secret shown",
+  "vault.keygen": "SSH key pair generated",
   "vault.checkout": "Vault entry checked out",
   "vault.checkin": "Vault entry checked in",
   "vault.break_glass": "Break-glass check-out",

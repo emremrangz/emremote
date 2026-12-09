@@ -691,7 +691,7 @@ function SessionLimitsCard() {
               ))}
             </Select>
           </Field>
-          <Field label="Longest sign-in" hint="Applies to new sign-ins.">
+          <Field label="Longest sign-in" hint="Applies to new sign-ins. While a remote session is open the sign-in is renewed, for up to 7 days.">
             <Select className="input" value={String(v.ttl_minutes)} onChange={(e) => setV({ ...v, ttl_minutes: Number(e.target.value) })} disabled={!loaded}>
               {withCurrent(LIFETIME_CHOICES, v.ttl_minutes, minutesLabel).map(([n, l]) => (
                 <option key={n} value={n}>

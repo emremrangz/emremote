@@ -69,7 +69,7 @@ fingerprints, comma-separated, are also accepted.
   given to the remote computer. Set a fixed layout only if the remote computer uses a different one.
 - **VNC picture:** *Automatic* quality is 8 of 9 with compression 2, sharp on a local network. Choose a lower
   quality or a higher compression for a slow link.
-- **Dropped connections** (Wi-Fi gone for a moment, a VPN reconnecting) are retried by themselves up to three times; an
+- **Dropped connections** (Wi-Fi gone for a moment, a VPN reconnecting) are retried by themselves for about a minute (ten attempts, a little longer apart each time); an
   RDP session then returns to the same Windows session. A session ended on purpose (by you, an administrator or the
   remote computer) is not retried.
 - **Session toolbar:** a floating bar that can be dragged, collapsed to a small pill, or hidden
