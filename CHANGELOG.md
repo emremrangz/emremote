@@ -21,6 +21,8 @@
 - **Vault: tidier list.** Name, strength and status share one line, addresses are small copy buttons below it, and the
   actions line up on the right.
 - **Disconnect has a new icon** (a pulled plug instead of a power symbol, which looked like shutting the computer down).
+- Dependency updates: Go 1.26.12, x/crypto 0.60.0, x/net 0.63.0, go-nfs-client 0.0.1, and frontend packages (Radix dialog
+  and dropdown menu, react-query, react-router, fonts, postcss, typescript-eslint).
 
 ## 0.1.24 (2026-12-09)
 
