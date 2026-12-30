@@ -59,13 +59,24 @@ func (s *Server) clearSessionCookie(w http.ResponseWriter) {
 	})
 }
 
-// loadSession resolves the session cookie to a valid session and user.
+// Why a request has no valid sign-in. Any other error of loadSession means the sign-in could not be checked.
+var (
+	errNoSession      = errors.New("no session")
+	errSessionExpired = errors.New("session expired")
+)
+
+// signInEnded tells a sign-in that is really over from one that could not be checked (the database was busy or
+// restarting, or the browser gave up on the request).
+func signInEnded(err error) bool {
+	return errors.Is(err, store.ErrNotFound) || errors.Is(err, errNoSession) || errors.Is(err, errSessionExpired)
+}
+
 // loadSession resolves the cookie to a valid session. touch records the request as activity, which keeps an
 // idle session alive; the browser's background check passes false so a forgotten tab still times out.
 func (s *Server) loadSession(r *http.Request, touch bool) (*store.Session, *store.User, error) {
 	c, err := r.Cookie(s.cookieName())
 	if err != nil || c.Value == "" || len(c.Value) > 128 {
-		return nil, nil, errors.New("no session")
+		return nil, nil, errNoSession
 	}
 	sess, err := s.store.GetSession(r.Context(), auth.HashToken(c.Value))
 	if err != nil {
@@ -75,7 +86,7 @@ func (s *Server) loadSession(r *http.Request, touch bool) (*store.Session, *stor
 	lim := s.limits()
 	if now.After(sess.ExpiresAt) || now.Sub(sess.LastSeenAt) > lim.Idle {
 		_ = s.store.DeleteSession(r.Context(), sess.ID)
-		return nil, nil, errors.New("session expired")
+		return nil, nil, errSessionExpired
 	}
 	user, err := s.store.GetUser(r.Context(), sess.UserID)
 	if err != nil {
@@ -83,7 +94,7 @@ func (s *Server) loadSession(r *http.Request, touch bool) (*store.Session, *stor
 	}
 	if user.Disabled {
 		_ = s.store.DeleteSession(r.Context(), sess.ID)
-		return nil, nil, errors.New("session expired")
+		return nil, nil, errSessionExpired
 	}
 	// Coarse-grained activity tracking keeps writes low.
 	if touch && now.Sub(sess.LastSeenAt) > time.Minute {
@@ -100,8 +111,13 @@ func (s *Server) requireAuthTouch(next http.HandlerFunc, touch bool) http.Handle
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sess, user, err := s.loadSession(r, touch)
 		if err != nil {
-			if !errors.Is(err, store.ErrNotFound) && err.Error() != "no session" && err.Error() != "session expired" {
-				slog.Error("session lookup failed", "error", err)
+			if !signInEnded(err) {
+				// Not a verdict about the sign-in: keep the cookie, so the browser stays signed in and tries again.
+				if r.Context().Err() == nil {
+					slog.Error("session lookup failed", "error", err)
+				}
+				writeError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "The server could not check your sign-in just now. Try again in a moment.")
+				return
 			}
 			s.clearSessionCookie(w)
 			// A cookie that no longer matches a session means the sign-in ended on the server (timed out, signed out
@@ -128,11 +144,10 @@ func (s *Server) requireAuthTouch(next http.HandlerFunc, touch bool) http.Handle
 				return
 			}
 		}
-		// The cookie ends when the sign-in did at the start. A sign-in that was renewed (a remote session was open) lasts
-		// longer, so every answer hands the browser the current end. A handler that signs out or starts another
-		// sign-in sets its own cookie after this one, which is the one the browser keeps.
+		// Every answer hands the browser a current cookie. A handler that signs out or starts another sign-in sets its own
+		// cookie after this one, which is the one the browser keeps.
 		if c, cerr := r.Cookie(s.cookieName()); cerr == nil && c.Value != "" {
-			s.setSessionCookie(w, c.Value, sess.ExpiresAt)
+			s.setSessionCookie(w, c.Value, cookieExpiry(sess.CreatedAt, s.limits().TTL))
 		}
 		ctx := context.WithValue(r.Context(), ctxUser, user)
 		ctx = context.WithValue(ctx, ctxSession, sess)
@@ -154,7 +169,7 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, user *stor
 	if err := s.store.CreateSession(r.Context(), sess); err != nil {
 		return nil, err
 	}
-	s.setSessionCookie(w, token, sess.ExpiresAt)
+	s.setSessionCookie(w, token, cookieExpiry(sess.CreatedAt, ttl))
 	return sess, nil
 }
 

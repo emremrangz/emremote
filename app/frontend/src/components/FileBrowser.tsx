@@ -3,6 +3,7 @@ import clsx from "clsx";
 import {
   ArrowUp,
   RefreshCw,
+  RotateCw,
   FolderPlus,
   Upload,
   Download,
@@ -57,7 +58,7 @@ function triggerDownload(url: string, name: string) {
  */
 export function FileBrowser({
   base,
-  onExpired = () => {},
+  onExpired,
   compact,
   onSelectionChange,
   onPathChange,
@@ -65,7 +66,8 @@ export function FileBrowser({
 }: {
   /** Files API base, e.g. /api/ssh-access/{id}/files or /api/devices/{id}/transfer */
   base: string;
-  onExpired?: () => void;
+  /** Reopens an expired access; resolves with the new base, or null when that needs the user. */
+  onExpired?: () => Promise<string | null>;
   compact?: boolean;
   /** Reports the selected paths (used by the transfer page). */
   onSelectionChange?: (paths: string[]) => void;
@@ -79,7 +81,7 @@ export function FileBrowser({
   const [path, setPath] = useState<string>("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-    const [filter, setFilter] = useState("");
+  const [filter, setFilter] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [editingPath, setEditingPath] = useState(false);
   const [pathDraft, setPathDraft] = useState("");
@@ -90,35 +92,68 @@ export function FileBrowser({
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
 
-  const handle = useCallback(
-    (e: unknown) => {
-      if (isExpired(e)) onExpired();
-      else toast.error(errorMessage(e));
+  // The access behind `base` expires after some time without use. It is then renewed in place: the request is repeated
+  // with the new base, and the folder being shown (or being opened) stays.
+  const baseRef = useRef(base);
+  const lastUse = useRef(0);
+  const shown = useRef(""); // the folder on screen
+  const wanted = useRef(""); // the folder asked for last; differs from `shown` while it loads
+  const loads = useRef(0);
+
+  const call = useCallback(
+    async <T,>(request: (base: string) => Promise<T>): Promise<T> => {
+      let r: T;
+      try {
+        r = await request(baseRef.current);
+      } catch (e) {
+        const next = isExpired(e) && onExpired ? await onExpired() : null;
+        if (!next) throw e;
+        baseRef.current = next;
+        r = await request(next);
+      }
+      lastUse.current = Date.now();
+      return r;
     },
-    [onExpired, toast],
+    [onExpired],
   );
+
+  /** Before an upload or a download, which cannot be repeated cheaply: makes sure the access is still open. */
+  const ensureOpen = useCallback(async () => {
+    if (!onExpired || Date.now() - lastUse.current < 30_000) return;
+    await call((b) => get<FileListing>(`${b}?path=${encodeURIComponent(shown.current)}`)).catch(() => undefined);
+  }, [call, onExpired]);
 
   const load = useCallback(
     async (p: string) => {
+      const n = ++loads.current;
+      wanted.current = p;
       setLoading(true);
       setError("");
       try {
-        const l = await get<FileListing>(`${base}?path=${encodeURIComponent(p)}`);
+        const l = await call((b) => get<FileListing>(`${b}?path=${encodeURIComponent(p)}`));
+        if (n !== loads.current) return; // another folder was opened meanwhile
+        shown.current = wanted.current = l.path;
         setListing(l);
         setPath(l.path);
         setSelected(new Set());
       } catch (e) {
-        if (isExpired(e)) onExpired();
-        else setError(errorMessage(e));
+        if (n !== loads.current) return;
+        wanted.current = shown.current;
+        setError(errorMessage(e));
       } finally {
-        setLoading(false);
+        if (n === loads.current) setLoading(false);
       }
     },
-    [base, onExpired],
+    [call],
   );
+  /** Shows the changes in a folder, unless the user has moved on to another one. */
+  const reload = (dir: string) => {
+    if (wanted.current === dir) load(dir);
+  };
 
   useEffect(() => {
-    load(path);
+    baseRef.current = base;
+    load(wanted.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [base]);
 
@@ -139,42 +174,46 @@ export function FileBrowser({
 
   const open = (e: FileEntry) => (isDir(e) ? load(e.path) : download([e]));
 
-  const download = (list: FileEntry[]) => {
-    list.forEach((e, i) => setTimeout(() => triggerDownload(`${base}/download?path=${encodeURIComponent(e.path)}`, isDir(e) ? `${e.name}.zip` : e.name), i * 400));
+  const download = async (list: FileEntry[]) => {
+    await ensureOpen();
+    list.forEach((e, i) => setTimeout(() => triggerDownload(`${baseRef.current}/download?path=${encodeURIComponent(e.path)}`, isDir(e) ? `${e.name}.zip` : e.name), i * 400));
   };
 
   // ---- Upload (XHR for progress) ----
-  const runUpload = (job: UploadJob, overwrite = false) =>
-    new Promise<void>((resolve) => {
+  const runUpload = async (job: UploadJob, overwrite = false) => {
+    const update = (patch: Partial<UploadJob>) => setUploads((u) => u.map((x) => (x.id === job.id ? { ...x, ...patch } : x)));
+    update({ status: "uploading", loaded: 0, error: undefined });
+    await ensureOpen();
+    try {
+      await call((b) => sendUpload(b, job, overwrite, (loaded) => update({ loaded })));
+      update({ status: "done", loaded: job.size });
+    } catch (e) {
+      update({ status: e instanceof ApiError && e.code === "exists" ? "exists" : "error", error: errorMessage(e) });
+    }
+  };
+
+  const sendUpload = (to: string, job: UploadJob, overwrite: boolean, onProgress: (loaded: number) => void) =>
+    new Promise<void>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       const q = new URLSearchParams({ dir: job.dir, name: job.name, ...(overwrite ? { overwrite: "true" } : {}) });
-      xhr.open("POST", `${base}/upload?${q}`);
+      xhr.open("POST", `${to}/upload?${q}`);
       xhr.setRequestHeader("X-CSRF-Token", getCsrfToken());
       xhr.setRequestHeader("Content-Type", "application/octet-stream");
-      const update = (patch: Partial<UploadJob>) => setUploads((u) => u.map((x) => (x.id === job.id ? { ...x, ...patch } : x)));
-      xhr.upload.onprogress = (ev) => update({ loaded: ev.loaded });
+      xhr.upload.onprogress = (ev) => onProgress(ev.loaded);
       xhr.onload = () => {
-        if (xhr.status === 201) update({ status: "done", loaded: job.size });
-        else {
-          let msg = `Upload failed (${xhr.status})`;
-          let code = "";
-          try {
-            const d = JSON.parse(xhr.responseText);
-            msg = d.error?.message ?? msg;
-            code = d.error?.code ?? "";
-          } catch {
-            /* ignore */
-          }
-          if (xhr.status === 410) onExpired();
-          update({ status: code === "exists" ? "exists" : "error", error: msg });
+        if (xhr.status === 201) return resolve();
+        let msg = `Upload failed (${xhr.status})`;
+        let code = "";
+        try {
+          const d = JSON.parse(xhr.responseText);
+          msg = d.error?.message ?? msg;
+          code = d.error?.code ?? "";
+        } catch {
+          /* ignore */
         }
-        resolve();
+        reject(new ApiError(xhr.status, code, msg));
       };
-      xhr.onerror = () => {
-        update({ status: "error", error: "Network error" });
-        resolve();
-      };
-      update({ status: "uploading", loaded: 0, error: undefined });
+      xhr.onerror = () => reject(new ApiError(0, "network", "The connection dropped during the upload."));
       xhr.send(job.file);
     });
 
@@ -191,7 +230,7 @@ export function FileBrowser({
     }));
     setUploads((u) => [...u.filter((x) => x.status === "uploading" || x.status === "exists" || x.status === "error"), ...jobs]);
     for (const j of jobs) await runUpload(j);
-    load(dir);
+    reload(dir);
   };
 
   const onDrop = (e: DragEvent) => {
@@ -205,17 +244,17 @@ export function FileBrowser({
     if (!dialog) return;
     setBusy(true);
     try {
-      if (dialog.kind === "mkdir") await post(`${base}/mkdir`, { dir: path, name });
-      if (dialog.kind === "rename") await post(`${base}/rename`, { path: dialog.entry.path, name });
+      if (dialog.kind === "mkdir") await call((b) => post(`${b}/mkdir`, { dir: path, name }));
+      if (dialog.kind === "rename") await call((b) => post(`${b}/rename`, { path: dialog.entry.path, name }));
       if (dialog.kind === "delete") {
-        const r = await post<{ removed: number }>(`${base}/delete`, { paths: dialog.entries.map((e) => e.path), recursive: true });
+        const r = await call((b) => post<{ removed: number }>(`${b}/delete`, { paths: dialog.entries.map((e) => e.path), recursive: true }));
         toast.success(`Deleted ${r.removed} item(s)`);
       }
       setDialog(null);
       load(path);
     } catch (e) {
-      if (e instanceof ApiError && e.code === "exists") toast.error(e.message);
-      else handle(e);
+      if (isExpired(e)) setDialog(null); // the sign-in prompt below needs the user
+      toast.error(errorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -314,7 +353,11 @@ export function FileBrowser({
         <Button size="sm" variant="primary" icon={<Upload className="h-3.5 w-3.5" />} onClick={() => fileInput.current?.click()} title="Upload files">
           {!compact && "Upload"}
         </Button>
-        <input ref={fileInput} type="file" multiple hidden onChange={(e) => e.target.files && startUploads(e.target.files)} />
+        <input ref={fileInput} type="file" multiple hidden onChange={(e) => {
+            if (e.target.files) startUploads(e.target.files);
+            e.target.value = ""; // so the same file can be chosen again
+          }}
+        />
       </div>
 
       {selected.size > 0 && (
@@ -453,8 +496,13 @@ export function FileBrowser({
                     {u.status === "uploading" ? `${Math.round((u.loaded / Math.max(1, u.size)) * 100)}%` : bytes(u.size)}
                   </span>
                   {u.status === "exists" && (
-                    <button className="font-medium text-accent hover:underline" onClick={() => runUpload(u, true).then(() => load(path))}>
+                    <button className="font-medium text-accent hover:underline" onClick={() => runUpload(u, true).then(() => reload(u.dir))}>
                       Overwrite
+                    </button>
+                  )}
+                  {u.status === "error" && (
+                    <button className="inline-flex items-center gap-1 font-medium text-accent hover:underline" onClick={() => runUpload(u).then(() => reload(u.dir))}>
+                      <RotateCw className="h-3 w-3" /> Retry
                     </button>
                   )}
                 </div>

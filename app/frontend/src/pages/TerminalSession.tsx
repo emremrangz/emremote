@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import clsx from "clsx";
-import { AlertTriangle, ArrowLeft, ChevronDown, ChevronUp, Lock, Power, RotateCw, Search, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ChevronDown, ChevronUp, Lock, Unplug, RotateCw, Search, X } from "lucide-react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
@@ -617,7 +617,7 @@ export function TerminalSessionView({ connectionId, conn, active, embedded, onIn
         {phase === "disconnected" && (
           // A bar instead of a cover: the output stays readable and can still be selected and copied.
           <div data-no-capture role="status" className="absolute inset-x-0 bottom-0 z-20 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-white/10 bg-[#111317]/95 px-4 py-2.5 text-sm shadow-[0_-8px_30px_rgb(0_0_0/0.4)]">
-            <Power className="h-4 w-4 shrink-0 text-danger" />
+            <Unplug className="h-4 w-4 shrink-0 text-danger" />
             <span className="font-medium">Session ended</span>
             <span className="min-w-0 text-muted">
               {endReason || `The connection to ${conn.device_name} was closed.`}

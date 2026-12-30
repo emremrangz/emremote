@@ -447,7 +447,7 @@ for (const [label, conn] of [["SSH", ssh], ["VNC", vnc], ["RDP", rdp]]) {
   await other.post("/api/auth/login", { username: ADMIN_USER, password: ADMIN_PASSWORD }).then((r) => (other.csrf = r.data?.csrf_token));
   const foreign = await other.post("/api/copy-jobs", { source: { kind: "ssh", access_id: acc.data.id }, destination: { kind: "drive", device_id: devId }, paths: [`${home}/cp`], dir: "/", on_conflict: "skip" });
   const otherJobs = await other.get("/api/copy-jobs");
-  check("copy jobs and file sessions are bound to the browser session", foreign.status === 400 && otherJobs.data.length === 0 && (await other.del(`/api/copy-jobs/${j1.data.id}`)).status === 404, `start ${foreign.status}, jobs ${otherJobs.data?.length}`);
+  check("copy jobs and file sessions are bound to the browser session", foreign.status === 410 && foreign.data?.error?.code === "source_expired" && otherJobs.data.length === 0 && (await other.del(`/api/copy-jobs/${j1.data.id}`)).status === 404, `start ${foreign.status}, jobs ${otherJobs.data?.length}`);
   await other.post("/api/auth/logout");
   const audit = (await c.get("/api/audit?action=file.&limit=50")).data.events.filter((e) => e.action === "file.copy");
   check("copies are audited", audit.length >= 3 && audit.some((e) => e.details?.files === 2), `${audit.length} events`);

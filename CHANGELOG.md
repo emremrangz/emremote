@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.25 (2026-12-31)
+
+- **Files: the open folder stays after a pause.** The SSH access behind the file browser closes after 10 minutes without
+  use. The next upload then failed and the file browser started again in the home folder. It now reopens the access by
+  itself and carries on: uploads, downloads, new folders and copies between servers continue in the folder that was open.
+  A failed upload has a **Retry** button, and the same file can be chosen twice in a row.
+- **Files: long transfers are no longer cut off.** An upload, download or copy that took longer than 10 minutes (or
+  crossed the one-hour limit of the access) was closed in the middle. The limits now wait for a running transfer.
+- **Fewer unexpected sign-in screens.**
+  - A request the server could not check (the database was busy or restarting) was answered like an ended sign-in, which
+    signed the browser out and closed its remote sessions. It is now answered as a temporary problem.
+  - A refresh while the server did not answer showed the sign-in screen although the sign-in was still valid. The page now
+    says so and opens by itself when the server is back.
+  - The browser's cookie could end after 12 hours while the sign-in had been renewed by an open remote session.
+- **Vault: copying is easier to find.** The list and the details of an entry have clear **Username** and **Password** copy
+  buttons. When a password cannot be copied (the entry is connect only, needs a check-out or an approval, or you may only
+  use it), a locked button says why and leads to the setting or the check-out, instead of the button being missing.
+  Copying also works from dialogs in browsers that refuse direct clipboard access, and says so when it does not.
+- **Vault: tidier list.** Name, strength and status share one line, addresses are small copy buttons below it, and the
+  actions line up on the right.
+- **Disconnect has a new icon** (a pulled plug instead of a power symbol, which looked like shutting the computer down).
+
 ## 0.1.24 (2026-12-09)
 
 - **SSH keys in the vault.** A new **SSH keys** tab lists every key with its type, size and fingerprint and has a

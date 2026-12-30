@@ -1,7 +1,7 @@
 // Password generator for vault forms. It mirrors internal/vault on the server
 // (same character sets), so generated and rotated passwords look alike.
 
-import type { VaultKind, VaultPolicy } from "./types";
+import type { VaultEntry, VaultKind, VaultPolicy } from "./types";
 
 const LOWER = "abcdefghijklmnopqrstuvwxyz";
 const UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -62,6 +62,19 @@ export const fieldLabels: Record<string, string> = {
   note: "Note",
   totp: "One-time code",
 };
+
+/** The secret a copy button copies, by kind (SSH keys and notes are shown, not copied from the list). */
+export const quickField: Partial<Record<VaultKind, "password" | "token">> = { login: "password", api_token: "token" };
+
+/** Why someone cannot show or copy an entry's secret now, or null when they can. */
+export type SecretBlock = "connect-only" | "no-access" | "checkout" | "approval" | null;
+
+export function secretBlock(e: Pick<VaultEntry, "access" | "reveal_policy" | "access_policy" | "checkout" | "my_request">, userId?: string): SecretBlock {
+  if (e.reveal_policy === "never") return "connect-only";
+  if (e.access !== "reveal" && e.access !== "manage") return "no-access";
+  if (e.access_policy === "open" || (e.checkout && e.checkout.user_id === userId)) return null;
+  return e.access_policy === "approval" && e.access !== "manage" && e.my_request?.status !== "approved" ? "approval" : "checkout";
+}
 
 /** Minutes as "45 min" or "2 h 30 min". */
 export function durationLabel(min: number): string {

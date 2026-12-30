@@ -55,7 +55,8 @@ seconds with copy buttons. The activity log records who, when, why and which fie
 
 An entry can be **connect only**: its secret is never shown, not even to administrators, and is only
 handed to the gateway when someone connects. Saved credentials from before the vault existed start as
-connect only, because they were promised to be write-only; an administrator can change that per entry.
+connect only, because they were promised to be write-only; an administrator can change that per entry. In the list, such an entry has a
+locked **Password** button that says so and, for people who may edit the entry, leads to the setting.
 
 ## Who sees what
 

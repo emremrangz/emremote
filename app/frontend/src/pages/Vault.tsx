@@ -44,7 +44,7 @@ import { useToast } from "@/components/ui/Toast";
 import { ApiError, del, errorMessage, get, post, put } from "@/lib/api";
 import { useAccess } from "@/lib/auth";
 import { keys, useInvalidateInventory, useTeams, useUsers, useVault, useVaultRequests } from "@/hooks/queries";
-import { durationLabel, fieldLabels, kindLabels, strengthLabels, timeLeft } from "@/lib/vault";
+import { durationLabel, fieldLabels, kindLabels, quickField, secretBlock, strengthLabels, timeLeft, type SecretBlock } from "@/lib/vault";
 import { dateTime as formatDateTime, relativeTime as formatRelative } from "@/lib/format";
 import type { VaultEntry, VaultEntryDetail, VaultGrant, VaultHealth, VaultKind, VaultRequest, VaultReveal } from "@/lib/types";
 
@@ -222,23 +222,20 @@ function RevealDialog({ entry, onClose, versionId }: { entry: VaultEntry | null;
 function SecretRow({ label, value, multiline, plain }: { label: string; value: string; multiline?: boolean; plain?: boolean }) {
   return (
     <div>
-      <p className="label">{label}</p>
-      <div className="flex items-start gap-2">
-        {multiline ? (
-          <pre className="max-h-48 flex-1 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-surface-2 px-3 py-2 font-mono text-xs">{value}</pre>
-        ) : (
-          <code className={clsx("flex-1 break-all rounded-md border border-border bg-surface-2 px-3 py-2 text-sm", !plain && "font-mono")}>{value}</code>
-        )}
-        <CopyButton value={value} label={`Copy ${label.toLowerCase()}`} className="mt-1.5" />
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <p className="text-[13px] font-medium">{label}</p>
+        <QuickCopy label="Copy" title={`Copy ${label.toLowerCase()}`} onCopy={() => copyText(value)} />
       </div>
+      {multiline ? (
+        <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-surface-2 px-3 py-2 font-mono text-xs">{value}</pre>
+      ) : (
+        <code className={clsx("block break-all rounded-md border border-border bg-surface-2 px-3 py-2 text-sm", !plain && "font-mono")}>{value}</code>
+      )}
     </div>
   );
 }
 
 // ---- Quick copy ----
-
-/** The secret a row's copy button copies, by kind (SSH keys and notes are shown, not copied from the list). */
-const quickField: Partial<Record<VaultKind, "password" | "token">> = { login: "password", api_token: "token" };
 
 /** Where an entry is used: the addresses of its connections' devices, else the host of its web address. */
 function entryAddresses(e: VaultEntry): string[] {
@@ -250,7 +247,7 @@ function entryAddresses(e: VaultEntry): string[] {
   }
 }
 
-function QuickCopy({ label, title, onCopy, className }: { label: ReactNode; title: string; onCopy: () => Promise<boolean>; className?: string }) {
+function QuickCopy({ label, title, onCopy, small }: { label: ReactNode; title: string; onCopy: () => Promise<boolean>; small?: boolean }) {
   const [state, setState] = useState<"idle" | "busy" | "done">("idle");
   const run = async () => {
     setState("busy");
@@ -266,12 +263,28 @@ function QuickCopy({ label, title, onCopy, className }: { label: ReactNode; titl
       title={title}
       aria-label={title}
       className={clsx(
-        "inline-flex h-7 max-w-[11rem] items-center gap-1.5 rounded-md border border-border bg-surface-2 px-2 text-xs text-muted transition-colors hover:bg-surface-3 hover:text-fg disabled:opacity-60",
-        className,
+        "inline-flex max-w-[14rem] shrink-0 items-center rounded-md border border-border bg-surface-2 text-muted transition-colors hover:border-border-strong hover:bg-surface-3 hover:text-fg disabled:opacity-60",
+        small ? "h-5 gap-1 px-1.5 font-mono text-2xs" : "h-7 gap-1.5 px-2 text-xs",
       )}
     >
       {state === "done" ? <Check className="h-3 w-3 shrink-0 text-success" /> : <Copy className="h-3 w-3 shrink-0" />}
       <span className="truncate">{label}</span>
+    </button>
+  );
+}
+
+/** Stands where the copy button would be when the secret cannot be copied now; explains why. */
+function LockedButton({ label, title, onClick }: { label: string; title: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={title}
+      aria-label={title}
+      className="inline-flex h-7 items-center gap-1.5 rounded-md border border-dashed border-border-strong px-2 text-xs text-subtle transition-colors hover:bg-surface-2 hover:text-fg"
+    >
+      <Lock className="h-3 w-3 shrink-0" />
+      <span>{label}</span>
     </button>
   );
 }
@@ -328,6 +341,15 @@ function CopyReasonDialog({
         </>
       }
     >
+      {entry?.username && (
+        <div className="mb-4 flex items-center gap-3 rounded-md border border-border bg-surface-2/60 px-3 py-2">
+          <div className="min-w-0 flex-1">
+            <p className="text-2xs text-subtle">Username</p>
+            <p className="truncate text-sm">{entry.username}</p>
+          </div>
+          <CopyButton value={entry.username} label="Copy the username" />
+        </div>
+      )}
       <Field label="Reason">
         <input
           className="input"
@@ -339,6 +361,78 @@ function CopyReasonDialog({
           onKeyDown={(e) => e.key === "Enter" && run()}
         />
       </Field>
+    </Dialog>
+  );
+}
+
+/** Explains why a secret cannot be copied, with the way to change that, instead of leaving the button out. */
+function BlockedDialog({
+  blocked,
+  onClose,
+  onEdit,
+  onCheckout,
+}: {
+  blocked: { entry: VaultEntry; why: SecretBlock } | null;
+  onClose: () => void;
+  onEdit: (e: VaultEntry) => void;
+  onCheckout: (e: VaultEntry, mode: "checkout" | "request") => void;
+}) {
+  const { can } = useAccess();
+  const e = blocked?.entry;
+  const why = blocked?.why;
+  const what = fieldLabels[quickField[e?.kind ?? "login"] ?? "password"].toLowerCase();
+  const mayEdit = e?.access === "manage" && (e.owner_id === null || can("credentials.manage"));
+  const waiting = e?.my_request?.status === "pending";
+  const go = (f: () => void) => () => {
+    onClose();
+    f();
+  };
+  return (
+    <Dialog
+      open={!!blocked}
+      onOpenChange={(o) => !o && onClose()}
+      size="sm"
+      title={`The ${what} of ${e?.name ?? ""} is locked`}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Close
+          </Button>
+          {why === "connect-only" && mayEdit && (
+            <Button variant="primary" icon={<Pencil className="h-3.5 w-3.5" />} onClick={go(() => onEdit(e!))}>
+              Edit entry
+            </Button>
+          )}
+          {why === "checkout" && !e?.checkout && (
+            <Button variant="primary" icon={<LogOut className="h-3.5 w-3.5" />} onClick={go(() => onCheckout(e!, "checkout"))}>
+              Check out
+            </Button>
+          )}
+          {why === "approval" && !waiting && !e?.checkout && (
+            <Button variant="primary" icon={<Inbox className="h-3.5 w-3.5" />} onClick={go(() => onCheckout(e!, "request"))}>
+              Request access
+            </Button>
+          )}
+        </>
+      }
+    >
+      <p className="text-sm text-muted">
+        {why === "connect-only" && (
+          <>
+            This entry is <b className="font-medium text-fg">connect only</b>: emremote signs in with it, but nobody can show or copy the {what}.{" "}
+            {mayEdit ? (
+              <>
+                To change that, edit the entry and switch on <b className="font-medium text-fg">Allow showing and copying</b> under Access.
+              </>
+            ) : (
+              "An administrator can change that in the entry."
+            )}
+          </>
+        )}
+        {why === "no-access" && `You may connect with this entry, but not see its ${what}. An administrator can give you "Use and show" access.`}
+        {why === "checkout" && (e?.checkout ? `${e.checkout.username} has checked this entry out. The ${what} is available again after it is checked in.` : `Check the entry out first; then you can copy the ${what}.`)}
+        {why === "approval" && (waiting ? "Your request is waiting for an administrator." : `An administrator has to approve your access before you can copy the ${what}.`)}
+      </p>
     </Dialog>
   );
 }
@@ -442,8 +536,24 @@ function CheckoutDialog({ entry, mode, onClose }: { entry: VaultEntry | null; mo
 
 // ---- Details: history, check-outs, sharing, rotation ----
 
-function DetailsDialog({ entryId, onClose, onRevealVersion }: { entryId: string | null; onClose: () => void; onRevealVersion: (e: VaultEntry, vid: string) => void }) {
-  const { isAdmin } = useAccess();
+function DetailsDialog({
+  entryId,
+  onClose,
+  onRevealVersion,
+  onReveal,
+  onCopyUsername,
+  onCopySecret,
+  onBlocked,
+}: {
+  entryId: string | null;
+  onClose: () => void;
+  onRevealVersion: (e: VaultEntry, vid: string) => void;
+  onReveal: (e: VaultEntry) => void;
+  onCopyUsername: (e: VaultEntry) => Promise<boolean>;
+  onCopySecret: (e: VaultEntry) => Promise<boolean>;
+  onBlocked: (e: VaultEntry, why: SecretBlock) => void;
+}) {
+  const { isAdmin, user } = useAccess();
   const toast = useToast();
   const invalidate = useInvalidateInventory();
   const detail = useQuery({
@@ -454,6 +564,8 @@ function DetailsDialog({ entryId, onClose, onRevealVersion }: { entryId: string 
   const [rotating, setRotating] = useState(false);
   const [restoring, setRestoring] = useState<string | null>(null);
   const e = detail.data?.entry;
+  const field = e && quickField[e.kind];
+  const blocked = e ? secretBlock(e, user?.id) : null;
   const rotate = async () => {
     setRotating(true);
     try {
@@ -473,9 +585,43 @@ function DetailsDialog({ entryId, onClose, onRevealVersion }: { entryId: string 
         <PageLoader />
       ) : (
         <div className="space-y-6">
-          <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
+          {(e.username || (field && e.secret_fields.includes(field))) && (
+            <div className="divide-y divide-border rounded-lg border border-border">
+              {e.username && (
+                <div className="flex items-center gap-3 px-3 py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs text-subtle">Username</p>
+                    <p className="truncate text-sm font-medium">{e.domain ? `${e.domain}\\${e.username}` : e.username}</p>
+                  </div>
+                  <QuickCopy label="Copy" title="Copy the username" onCopy={() => onCopyUsername(e)} />
+                </div>
+              )}
+              {field && e.secret_fields.includes(field) && (
+                <div className="flex items-center gap-3 px-3 py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="flex items-center gap-2 text-xs text-subtle">
+                      {fieldLabels[field]} <StrengthMeter value={e.password_strength} />
+                    </p>
+                    <p className="font-mono text-sm tracking-widest text-muted" aria-label="hidden">
+                      ••••••••••••
+                    </p>
+                  </div>
+                  {blocked ? (
+                    <LockedButton label="Locked" title={`Why the ${fieldLabels[field].toLowerCase()} is locked`} onClick={() => onBlocked(e, blocked)} />
+                  ) : (
+                    <>
+                      <QuickCopy label="Copy" title={`Copy the ${fieldLabels[field].toLowerCase()}`} onCopy={() => onCopySecret(e)} />
+                      <Button size="sm" variant="ghost" icon={<Eye className="h-3.5 w-3.5" />} onClick={() => onReveal(e)}>
+                        Reveal
+                      </Button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+          <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
             <Info label="Kind">{kindLabels[e.kind]}</Info>
-            {e.username && <Info label="Username">{e.domain ? `${e.domain}\\${e.username}` : e.username}</Info>}
             {e.folder && <Info label="Folder">{e.folder}</Info>}
             {e.url && (
               <Info label="Web address">
@@ -488,6 +634,7 @@ function DetailsDialog({ entryId, onClose, onRevealVersion }: { entryId: string 
             <Info label="Last changed">{e.secret_changed_at ? formatRelative(e.secret_changed_at) : "unknown"}</Info>
             <Info label="Used by">{e.usage_count} connection(s)</Info>
             {e.password_strength !== null && <Info label="Strength">{strengthLabels[e.password_strength]}</Info>}
+            {e.tags.length > 0 && <Info label="Tags">{e.tags.join(", ")}</Info>}
           </dl>
 
           {e.key_type && (
@@ -731,6 +878,7 @@ function EntriesTab({ onEdit, only, onNew }: { onEdit: (e: VaultEntry) => void; 
   const [details, setDetails] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<VaultEntry | null>(null);
   const [copyAsk, setCopyAsk] = useState<VaultEntry | null>(null);
+  const [blocked, setBlocked] = useState<{ entry: VaultEntry; why: SecretBlock } | null>(null);
   // The last reason given for a copy is offered again (this page only), so a series of copies is quick.
   const [lastReason, setLastReason] = useState("");
 
@@ -766,9 +914,10 @@ function EntriesTab({ onEdit, only, onNew }: { onEdit: (e: VaultEntry) => void; 
   };
 
   const copied = async (value: string, what: string) => {
-    await copyText(value);
-    toast.success(`${what} copied.`);
-    return true;
+    const ok = await copyText(value);
+    if (ok) toast.success(`${what} copied.`);
+    else toast.error("The browser did not allow copying. Open the entry with Show and copy it there.");
+    return ok;
   };
   const copySecret = async (e: VaultEntry, reason: string) => {
     const field = quickField[e.kind]!;
@@ -780,6 +929,18 @@ function EntriesTab({ onEdit, only, onNew }: { onEdit: (e: VaultEntry) => void; 
     }
     if (reason) setLastReason(reason);
     return copied(value, `${fieldLabels[field]} of ${e.name}`);
+  };
+  const copyUsername = (e: VaultEntry) => copied(e.username, `Username of ${e.name}`);
+  /** Shared entries ask for a reason first; private ones copy at once. */
+  const startCopy = async (e: VaultEntry) => {
+    if (e.owner_id === null) {
+      setCopyAsk(e);
+      return false;
+    }
+    return copySecret(e, "").catch((err) => {
+      toast.error(errorMessage(err));
+      return false;
+    });
   };
 
   return (
@@ -830,58 +991,51 @@ function EntriesTab({ onEdit, only, onNew }: { onEdit: (e: VaultEntry) => void; 
               const mine = e.checkout?.user_id === user?.id;
               const gated = e.access_policy !== "open";
               const needsApproval = e.access_policy === "approval" && e.access !== "manage";
-              const canReveal = (e.access === "reveal" || e.access === "manage") && e.reveal_policy === "allowed" && (!gated || mine);
+              const why = secretBlock(e, user?.id);
               const field = quickField[e.kind];
               const addresses = entryAddresses(e);
+              const account = e.username && (e.domain ? `${e.domain}\\${e.username}` : e.username);
+              const keyInfo = e.key_type && (e.key_type === "unknown" ? keyLabel(e.key_type, 0) : `${keyLabel(e.key_type, e.key_bits)} · ${e.key_fingerprint}`);
               return (
-                <li key={e.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-surface-2 text-muted">
+                <li key={e.id} className="flex flex-wrap items-center gap-x-4 gap-y-2.5 px-4 py-3 transition-colors hover:bg-surface-2/40">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-surface-2 text-muted" title={kindLabels[e.kind]}>
                     <Icon className="h-4 w-4" />
                   </span>
-                  <button className="min-w-0 flex-1 text-left" onClick={() => setDetails(e.id)}>
-                    <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
-                      {e.name} <StrengthMeter value={e.password_strength} />
-                    </p>
-                    <p className="truncate text-xs text-subtle">
-                      {[e.key_type && (e.key_type === "unknown" ? keyLabel(e.key_type, 0) : `${keyLabel(e.key_type, e.key_bits)} · ${e.key_fingerprint}`), e.username && (e.domain ? `${e.domain}\\${e.username}` : e.username), e.folder && <span key="f"><Folder className="mb-0.5 mr-0.5 inline h-3 w-3" />{e.folder}</span>, kindLabels[e.kind]]
+                  <div className="min-w-[14rem] flex-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <button className="min-w-0 truncate text-left text-sm font-medium hover:underline" onClick={() => setDetails(e.id)}>
+                        {e.name}
+                      </button>
+                      <StrengthMeter value={e.password_strength} />
+                      <PolicyBadges e={e} now={now} />
+                    </div>
+                    <p className="mt-0.5 truncate text-xs text-subtle">
+                      {[keyInfo, account && <span key="u" className="text-muted">{account}</span>, e.folder && <span key="f"><Folder className="mb-0.5 mr-0.5 inline h-3 w-3" />{e.folder}</span>, kindLabels[e.kind], e.tags.join(", ")]
                         .filter(Boolean)
                         .reduce<ReactNode[]>((acc, x, i) => (i ? [...acc, " · ", x] : [x]), [])}
-                      {e.tags.length > 0 && ` · ${e.tags.join(", ")}`}
                     </p>
-                  </button>
-                  <div className="flex flex-wrap items-center gap-1">
-                    {e.username && <QuickCopy label="User" title={`Copy the username of ${e.name}`} onCopy={() => copied(e.username, `Username of ${e.name}`)} />}
+                    {addresses.length > 0 && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                        {addresses.slice(0, 3).map((a) => (
+                          <QuickCopy key={a} small label={a} title={`Copy ${a}`} onCopy={() => copied(a, a)} />
+                        ))}
+                        {addresses.length > 3 && (
+                          <span className="text-2xs text-subtle" title={addresses.slice(3).join(", ")}>
+                            +{addresses.length - 3}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                    {e.username && <QuickCopy label="Username" title={`Copy the username of ${e.name}`} onCopy={() => copyUsername(e)} />}
                     {e.public_key && <QuickCopy label="Public key" title={`Copy the public key of ${e.name}`} onCopy={() => copied(authorizedKeysLine(e.public_key, e.name), `Public key of ${e.name}`)} />}
-                    {field && canReveal && e.secret_fields.includes(field) && (
-                      <QuickCopy
-                        label={fieldLabels[field]}
-                        title={`Copy the ${fieldLabels[field].toLowerCase()} of ${e.name}`}
-                        onCopy={async () => {
-                          // Shared entries ask for a reason first; private ones copy at once.
-                          if (e.owner_id === null) {
-                            setCopyAsk(e);
-                            return false;
-                          }
-                          return copySecret(e, "").catch((err) => {
-                            toast.error(errorMessage(err));
-                            return false;
-                          });
-                        }}
-                      />
-                    )}
-                    {addresses.slice(0, 2).map((a) => (
-                      <QuickCopy key={a} label={a} title={`Copy ${a}`} className="font-mono" onCopy={() => copied(a, a)} />
-                    ))}
-                    {addresses.length > 2 && (
-                      <span className="text-2xs text-subtle" title={addresses.slice(2).join(", ")}>
-                        +{addresses.length - 2}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <PolicyBadges e={e} now={now} />
-                  </div>
-                  <div className="flex items-center gap-1">
+                    {field && e.secret_fields.includes(field) &&
+                      (why ? (
+                        <LockedButton label={fieldLabels[field]} title={`Why the ${fieldLabels[field].toLowerCase()} of ${e.name} is locked`} onClick={() => setBlocked({ entry: e, why })} />
+                      ) : (
+                        <QuickCopy label={fieldLabels[field]} title={`Copy the ${fieldLabels[field].toLowerCase()} of ${e.name}`} onCopy={() => startCopy(e)} />
+                      ))}
                     {gated && !e.checkout && needsApproval && e.my_request?.status !== "approved" && e.my_request?.status !== "pending" && (
                       <Button size="sm" icon={<Inbox className="h-3.5 w-3.5" />} onClick={() => setCheckout({ entry: e, mode: "request" })}>
                         Request
@@ -897,7 +1051,7 @@ function EntriesTab({ onEdit, only, onNew }: { onEdit: (e: VaultEntry) => void; 
                         {mine ? "Check in" : "Force check-in"}
                       </Button>
                     )}
-                    {canReveal && (
+                    {!why && (
                       <Button size="sm" variant="ghost" icon={<Eye className="h-3.5 w-3.5" />} onClick={() => setReveal({ entry: e })}>
                         Show
                       </Button>
@@ -951,7 +1105,26 @@ function EntriesTab({ onEdit, only, onNew }: { onEdit: (e: VaultEntry) => void; 
       <RevealDialog entry={reveal?.entry ?? null} versionId={reveal?.versionId} onClose={() => setReveal(null)} />
       <CopyReasonDialog entry={copyAsk} initialReason={lastReason} onCopy={copySecret} onClose={() => setCopyAsk(null)} />
       <CheckoutDialog entry={checkout?.entry ?? null} mode={checkout?.mode ?? "checkout"} onClose={() => setCheckout(null)} />
-      <DetailsDialog entryId={details} onClose={() => setDetails(null)} onRevealVersion={(entry, versionId) => setReveal({ entry, versionId })} />
+      <DetailsDialog
+        entryId={details}
+        onClose={() => setDetails(null)} onRevealVersion={(entry, versionId) => setReveal({ entry, versionId })}
+        onReveal={(entry) => setReveal({ entry })}
+        onCopyUsername={copyUsername}
+        onCopySecret={startCopy}
+        onBlocked={(entry, why) => setBlocked({ entry, why })}
+      />
+      <BlockedDialog
+        blocked={blocked}
+        onClose={() => setBlocked(null)}
+        onEdit={(e) => {
+          setDetails(null);
+          onEdit(e);
+        }}
+        onCheckout={(entry, mode) => {
+          setDetails(null);
+          setCheckout({ entry, mode });
+        }}
+      />
       <ConfirmDialog
         open={!!deleting}
         onOpenChange={(o) => !o && setDeleting(null)}

@@ -4,14 +4,14 @@ import { FileBrowser } from "@/components/FileBrowser";
 import { SSHAccessGate } from "@/components/SSHAccessGate";
 import { ProtocolBadge } from "@/components/Status";
 import { OsIcon } from "@/components/OsIcon";
-import { useSSHAccess } from "@/hooks/useSSHAccess";
+import { accessFilesBase, useSSHAccess } from "@/hooks/useSSHAccess";
 import type { Connection } from "@/lib/types";
 
 // Pieces shared by the remote session views (the gateway's display and the built-in terminal).
 
 /** SFTP files of an SSH connection, in the panel docked on the left. */
 export function SessionFiles({ conn }: { conn: Connection }) {
-  const { state, open, expired } = useSSHAccess(conn.id);
+  const { state, open, filesExpired } = useSSHAccess(conn.id);
   return (
     <div className="min-h-0 flex-1">
       <SSHAccessGate
@@ -22,7 +22,7 @@ export function SessionFiles({ conn }: { conn: Connection }) {
         onVerifyHostKey={() => window.open(`/devices/${conn.device_id}`, "emremote-main")}
         defaultUsername={conn.username}
       >
-        {(id) => <FileBrowser compact base={`/api/ssh-access/${id}/files`} onExpired={expired} />}
+        {(id) => <FileBrowser compact base={accessFilesBase(id)} onExpired={filesExpired} />}
       </SSHAccessGate>
     </div>
   );

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import clsx from "clsx";
-import { Power, RotateCw, X, ArrowLeft, AlertTriangle, Wifi, Lock } from "lucide-react";
+import { Unplug, RotateCw, X, ArrowLeft, AlertTriangle, Wifi, Lock } from "lucide-react";
 import { FileBrowser } from "@/components/FileBrowser";
 import { SnippetsPanel } from "@/components/SnippetsPanel";
 import { ShareDialog } from "@/components/ShareDialog";
@@ -1262,7 +1262,7 @@ function GatewaySessionView({ connectionId, active, embedded, onInfo, onActivate
         {phase === "disconnected" && (
           <Overlay conn={conn.data}>
             <div className="relative flex h-14 w-14 items-center justify-center rounded-2xl border border-white/10 bg-white/[0.04]">
-              <Power className="h-6 w-6 text-muted" />
+              <Unplug className="h-6 w-6 text-muted" />
               <span className="absolute -right-1 -top-1 h-3 w-3 rounded-full border-2 border-[#0d1117] bg-danger" />
             </div>
             <h2 className="mt-5 text-lg font-semibold tracking-[-0.01em]">Session ended</h2>

@@ -13,7 +13,7 @@ import {
   FolderOpen,
   ClipboardList,
   MonitorCog,
-  Power,
+  Unplug,
   RotateCw,
   Keyboard,
   Braces,
@@ -517,7 +517,7 @@ export function SessionToolbar(p: ToolbarProps) {
                 onClick={p.onDisconnect}
                 className="flex h-7 min-w-[28px] items-center justify-center rounded-md px-1.5 text-danger transition-colors hover:bg-danger/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
               >
-                <Power className="h-4 w-4" />
+                <Unplug className="h-4 w-4" />
               </button>
             )}
             <Key title="Hide toolbar" onClick={() => save({ ...place, collapsed: true })}>

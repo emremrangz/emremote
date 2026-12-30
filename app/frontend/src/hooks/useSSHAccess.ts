@@ -19,19 +19,21 @@ export function useSSHAccess(connectionId: string | undefined) {
   const idRef = useRef<string | null>(null);
 
   const open = useCallback(
-    async (creds?: { username: string; password: string }) => {
-      if (!connectionId) return;
+    async (creds?: { username: string; password: string }): Promise<string | null> => {
+      if (!connectionId) return null;
       setState({ status: "connecting" });
       try {
         const r = await post<{ id: string; username: string }>(`/api/connections/${connectionId}/ssh-access`, creds ?? {});
         idRef.current = r.id;
         setState({ status: "ready", id: r.id, username: r.username });
+        return r.id;
       } catch (e) {
         if (e instanceof ApiError && (e.code === "credentials_required" || e.code === "authentication_failed"))
           setState({ status: "needs-credentials", message: e.message, failed: e.code === "authentication_failed" });
         else if (e instanceof ApiError && (e.code === "host_key_mismatch"))
           setState({ status: "needs-host-key", message: e.message });
         else setState({ status: "error", message: errorMessage(e) });
+        return null;
       }
     },
     [connectionId],
@@ -45,14 +47,25 @@ export function useSSHAccess(connectionId: string | undefined) {
     };
   }, [open]);
 
-  /** Call when a request returns 410 (access expired): reconnect transparently. */
+  /**
+   * Call when a request returns 410 (access expired): reconnects and resolves with the new access id, or null when
+   * that needs the user (a password, a changed host key) or failed. Requests that expire together share one reconnect.
+   */
+  const renewing = useRef<Promise<string | null> | null>(null);
   const expired = useCallback(() => {
-    idRef.current = null;
-    open();
+    renewing.current ??= open().finally(() => (renewing.current = null));
+    return renewing.current;
   }, [open]);
+  /** The same for the file browser: resolves with the new files address. */
+  const filesExpired = useCallback(async () => {
+    const id = await expired();
+    return id && accessFilesBase(id);
+  }, [expired]);
 
-  return { state, open, expired };
+  return { state, open, expired, filesExpired };
 }
+
+export const accessFilesBase = (id: string) => `/api/ssh-access/${id}/files`;
 
 export function isExpired(e: unknown) {
   return e instanceof ApiError && e.status === 410;

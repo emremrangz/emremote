@@ -191,6 +191,13 @@ func renewedExpiry(created, now time.Time, ttl time.Duration) time.Time {
 	return want
 }
 
+// cookieExpiry is when the browser may forget the sign-in cookie: the latest moment the sign-in could last if it is
+// renewed. The server alone decides when a sign-in ends. A cookie that ended with the first "longest sign-in" was gone
+// from a tab that showed only a remote session (which makes no other requests), although the sign-in had been renewed.
+func cookieExpiry(created time.Time, ttl time.Duration) time.Time {
+	return created.Add(max(ttl, longestOpenSignIn))
+}
+
 // syncTunnelSessions ties live remote sessions to the browser session that
 // opened them: an active tunnel counts as activity (so a long RDP session does
 // not idle-expire the user) and renews the sign-in (so it is not cut at the

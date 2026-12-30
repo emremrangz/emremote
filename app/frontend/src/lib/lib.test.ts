@@ -6,7 +6,7 @@ import { searchCities } from "./cities";
 import { distroOf } from "../components/OsIcon";
 import { duration, relativeTime } from "./format";
 import { statusMessage } from "./guac";
-import { durationLabel, generatePassword } from "./vault";
+import { durationLabel, generatePassword, secretBlock } from "./vault";
 import { deviceReachability } from "../components/Status";
 import type { ConnectionSummary } from "./types";
 
@@ -31,6 +31,25 @@ describe("format", () => {
   it("formats relative time", () => {
     expect(relativeTime(null)).toBe("Never");
     expect(relativeTime(new Date(Date.now() - 10_000).toISOString())).toBe("just now");
+  });
+});
+
+describe("vault secrets", () => {
+  const entry = { access: "manage", reveal_policy: "allowed", access_policy: "open", checkout: null, my_request: null } as Parameters<typeof secretBlock>[0];
+  const heldBy = (user_id: string) => ({ user_id }) as NonNullable<(typeof entry)["checkout"]>;
+  it("says why a secret cannot be copied", () => {
+    expect(secretBlock(entry, "me")).toBeNull();
+    expect(secretBlock({ ...entry, access: "reveal" }, "me")).toBeNull();
+    expect(secretBlock({ ...entry, access: "use" }, "me")).toBe("no-access");
+    // Connect only holds for administrators too.
+    expect(secretBlock({ ...entry, reveal_policy: "never" }, "me")).toBe("connect-only");
+  });
+  it("asks for a check-out first when the entry needs one", () => {
+    const gated = { ...entry, access_policy: "exclusive" } as typeof entry;
+    expect(secretBlock(gated, "me")).toBe("checkout");
+    expect(secretBlock({ ...gated, checkout: heldBy("someone else") }, "me")).toBe("checkout");
+    expect(secretBlock({ ...gated, checkout: heldBy("me") }, "me")).toBeNull();
+    expect(secretBlock({ ...gated, access_policy: "approval", access: "reveal" }, "me")).toBe("approval");
   });
 });
 

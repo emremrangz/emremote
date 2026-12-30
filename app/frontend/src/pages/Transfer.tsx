@@ -4,7 +4,7 @@ import { Select } from "@/components/ui/Select";
 import clsx from "clsx";
 import { ArrowLeft, ArrowRight, ArrowLeftRight, CheckCircle2, AlertCircle, X, Ban, Server } from "lucide-react";
 import { useDevices } from "@/hooks/queries";
-import { useSSHAccess } from "@/hooks/useSSHAccess";
+import { accessFilesBase, useSSHAccess } from "@/hooks/useSSHAccess";
 import { PageHeader, EmptyState } from "@/components/ui/misc";
 import { Button } from "@/components/ui/Button";
 import { Spinner } from "@/components/ui/Spinner";
@@ -12,7 +12,7 @@ import { useToast } from "@/components/ui/Toast";
 import { FileBrowser } from "@/components/FileBrowser";
 import { SSHAccessGate } from "@/components/SSHAccessGate";
 import { OsIcon } from "@/components/OsIcon";
-import { del, errorMessage, get, post } from "@/lib/api";
+import { ApiError, del, errorMessage, get, post } from "@/lib/api";
 import { bytes } from "@/lib/format";
 import type { Device } from "@/lib/types";
 
@@ -39,6 +39,8 @@ interface PaneState {
   ref: EndpointRef | null;
   path: string;
   selection: string[];
+  /** Reopens an expired file session; null when that needs the user. */
+  renew?: () => Promise<EndpointRef | null>;
 }
 
 interface Option {
@@ -134,15 +136,19 @@ function Pane({
 }
 
 function SSHPane({ connectionId, onChange, refreshKey }: { connectionId: string; onChange: (s: PaneState) => void; refreshKey: number }) {
-  const { state, open, expired } = useSSHAccess(connectionId);
+  const { state, open, expired, filesExpired } = useSSHAccess(connectionId);
+  const renew = useCallback(async (): Promise<EndpointRef | null> => {
+    const id = await expired();
+    return id ? { kind: "ssh", access_id: id } : null;
+  }, [expired]);
   return (
     <SSHAccessGate compact state={state} onSubmitCredentials={open} onRetry={() => open()}>
       {(id) => (
         <BrowserPane
-          key={id}
           endpoint={{ kind: "ssh", access_id: id }}
-          base={`/api/ssh-access/${id}/files`}
-          onExpired={expired}
+          base={accessFilesBase(id)}
+          onExpired={filesExpired}
+          renew={renew}
           onChange={onChange}
           refreshKey={refreshKey}
         />
@@ -155,22 +161,30 @@ function BrowserPane({
   endpoint,
   base,
   onExpired,
+  renew,
   onChange,
   refreshKey,
 }: {
   endpoint: EndpointRef;
   base: string;
-  onExpired?: () => void;
+  onExpired?: () => Promise<string | null>;
+  renew?: () => Promise<EndpointRef | null>;
   onChange: (s: PaneState) => void;
   refreshKey: number;
 }) {
-  const state = useRef<PaneState>({ ref: endpoint, path: "", selection: [] });
+  const state = useRef<PaneState>({ ref: endpoint, path: "", selection: [], renew });
   const emit = useCallback((p: Partial<PaneState>) => {
     state.current = { ...state.current, ...p };
     onChange(state.current);
   }, [onChange]);
   const onPath = useCallback((path: string) => emit({ path }), [emit]);
   const onSelection = useCallback((selection: string[]) => emit({ selection }), [emit]);
+  // A renewed file session has a new address; the folder and the selection stay.
+  useEffect(() => {
+    if (state.current.path) emit({ ref: endpoint });
+    else state.current.ref = endpoint;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [base, emit]);
   useEffect(() => () => onChange({ ref: null, path: "", selection: [] }), [onChange]);
   return <FileBrowser compact base={base} onExpired={onExpired} onPathChange={onPath} onSelectionChange={onSelection} refreshKey={refreshKey} />;
 }
@@ -259,13 +273,19 @@ export default function TransferPage() {
     if (!from.ref || !to.ref || from.selection.length === 0 || !to.path) return;
     setBusy(true);
     try {
-      const j = await post<CopyJob>("/api/copy-jobs", {
-        source: from.ref,
-        destination: to.ref,
-        paths: from.selection,
-        dir: to.path,
-        on_conflict: conflict,
-      });
+      let source: EndpointRef | null = from.ref;
+      let destination: EndpointRef | null = to.ref;
+      const start = () => post<CopyJob>("/api/copy-jobs", { source, destination, paths: from.selection, dir: to.path, on_conflict: conflict });
+      // A side that was not used for a while has expired: reopen it and go on.
+      const reopen = async (e: unknown) => {
+        const code = e instanceof ApiError ? e.code : "";
+        if (code === "source_expired") source = (await from.renew?.()) ?? null;
+        else if (code === "destination_expired") destination = (await to.renew?.()) ?? null;
+        else throw e;
+        if (!source || !destination) throw e;
+        return start();
+      };
+      const j = await start().catch(reopen).catch(reopen);
       seenDone.current.delete(j.id);
       await qc.invalidateQueries({ queryKey: ["copy-jobs"] });
     } catch (e) {

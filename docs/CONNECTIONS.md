@@ -486,7 +486,8 @@ Requirements:
 The overview runs a **fixed, read-only** script (uname, /proc, df, ps, journalctl, or sysctl/vm_stat
 on macOS, or CIM queries on Windows). Nothing you type is executed, and nothing is installed or
 changed on the device. The file/system session closes after 10 minutes without use, after 1 hour in
-total, and when you sign out.
+total, and when you sign out. A running
+transfer is finished first, and the file browser reopens an expired session by itself in the same folder.
 
 ## Copying between servers (SFTP transfer page)
 

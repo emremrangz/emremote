@@ -35,6 +35,7 @@ const WatchPage = lazy(() => import("./pages/Watch"));
 export default function App() {
   const { state } = useAuth();
   if (state.status === "loading") return <PageLoader label="Starting…" />;
+  if (state.status === "unreachable") return <PageLoader label="Cannot reach the emremote server. Trying again…" />;
   if (state.status === "setup") return <SetupPage />;
   if (state.status === "blocked") return <DataMissingPage />;
   if (state.status === "anonymous") return <LoginPage />;

@@ -5,7 +5,7 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import { RotateCw, Terminal } from "lucide-react";
 import type { Connection, Device } from "@/lib/types";
 import { errorMessage, post } from "@/lib/api";
-import { useSSHAccess } from "@/hooks/useSSHAccess";
+import { accessFilesBase, useSSHAccess } from "@/hooks/useSSHAccess";
 import { fetchAudit } from "@/hooks/queries";
 import { SSHAccessGate } from "./SSHAccessGate";
 import { SystemPanel } from "./SystemPanel";
@@ -167,19 +167,15 @@ function NoSSH({ view, device, connections, onAddSSH }: { view: "system" | "file
 }
 
 function Inner({ view, conn, onVerifyHostKey }: { view: "system" | "files"; conn: Connection; onVerifyHostKey: () => void }) {
-  const { state, open, expired } = useSSHAccess(conn.id);
-  const gate = (content: (id: string, username: string) => JSX.Element) => (
-    <SSHAccessGate state={state} onSubmitCredentials={open} onRetry={() => open()} onVerifyHostKey={onVerifyHostKey} defaultUsername={conn.username}>
+  const { state, open, expired, filesExpired } = useSSHAccess(conn.id);
+  const gate = (content: (id: string, username: string) => JSX.Element, promptClassName?: string) => (
+    <SSHAccessGate promptClassName={promptClassName} state={state} onSubmitCredentials={open} onRetry={() => open()} onVerifyHostKey={onVerifyHostKey} defaultUsername={conn.username}>
       {content}
     </SSHAccessGate>
   );
   if (view === "system")
-    return state.status === "ready" ? (
-      <SystemPanel accessId={state.id} username={state.username} onExpired={expired} />
-    ) : (
-      <div className="card">{gate(() => <></>)}</div>
-    );
-  return <div className="card overflow-hidden">{gate((id) => <FileBrowser base={`/api/ssh-access/${id}/files`} onExpired={expired} />)}</div>;
+    return gate((id, username) => <SystemPanel accessId={id} username={username} onExpired={expired} />, "card");
+  return <div className="card overflow-hidden">{gate((id) => <FileBrowser base={accessFilesBase(id)} onExpired={filesExpired} />)}</div>;
 }
 
 export function DeviceActivity({ deviceId }: { deviceId: string }) {

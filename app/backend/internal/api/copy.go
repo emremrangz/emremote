@@ -33,6 +33,18 @@ type endpointRef struct {
 	DeviceID string `json:"device_id,omitempty"`
 }
 
+var errAccessExpired = errors.New("the file session expired; reopen the server and try again")
+
+// writeEndpointError answers a copy whose source or destination ("side") cannot be opened.
+func writeEndpointError(w http.ResponseWriter, side string, err error) {
+	msg := strings.ToUpper(side[:1]) + side[1:] + ": " + err.Error()
+	if errors.Is(err, errAccessExpired) {
+		writeError(w, http.StatusGone, side+"_expired", msg)
+		return
+	}
+	writeError(w, http.StatusBadRequest, side+"_unavailable", msg)
+}
+
 // copyFS is the minimal filesystem surface a copy needs.
 type copyFS interface {
 	Stat(p string) (os.FileInfo, error)
@@ -41,13 +53,14 @@ type copyFS interface {
 	Create(p string, overwrite bool) (io.WriteCloser, error)
 	MkdirAll(p string) error
 	Label() string
-	touch()
+	// hold keeps the endpoint open until the result is called.
+	hold() (release func())
 }
 
 type sftpFS struct {
-	c     *sftp.Client
-	label string
-	keep  func()
+	c      *sftp.Client
+	label  string
+	access *sshAccess
 }
 
 func (f *sftpFS) Stat(p string) (os.FileInfo, error)      { return f.c.Lstat(p) }
@@ -55,7 +68,7 @@ func (f *sftpFS) ReadDir(p string) ([]os.FileInfo, error) { return f.c.ReadDir(p
 func (f *sftpFS) Open(p string) (io.ReadCloser, error)    { return f.c.Open(p) }
 func (f *sftpFS) MkdirAll(p string) error                 { return f.c.MkdirAll(p) }
 func (f *sftpFS) Label() string                           { return f.label }
-func (f *sftpFS) touch()                                  { f.keep() }
+func (f *sftpFS) hold() func()                            { return f.access.hold() }
 func (f *sftpFS) Create(p string, overwrite bool) (io.WriteCloser, error) {
 	flags := os.O_WRONLY | os.O_CREATE | os.O_TRUNC
 	if !overwrite {
@@ -78,7 +91,7 @@ func (f *driveFS) ReadDir(p string) ([]os.FileInfo, error) { return f.s.drive.Re
 func (f *driveFS) Open(p string) (io.ReadCloser, error)    { return f.s.drive.Open(f.deviceID, p) }
 func (f *driveFS) MkdirAll(p string) error                 { return f.s.drive.MkdirAll(f.deviceID, p) }
 func (f *driveFS) Label() string                           { return f.label }
-func (f *driveFS) touch()                                  {}
+func (f *driveFS) hold() func()                            { return func() {} }
 func (f *driveFS) Create(p string, overwrite bool) (io.WriteCloser, error) {
 	return f.s.drive.Create(f.deviceID, p, overwrite)
 }
@@ -100,14 +113,13 @@ func (s *Server) openEndpoint(r *http.Request, e endpointRef) (copyFS, error) {
 	case "ssh":
 		a := s.access.get(e.AccessID, sid)
 		if a == nil {
-			return nil, errors.New("the file session expired; reopen the server and try again")
+			return nil, errAccessExpired
 		}
 		c, err := a.sftpClient()
 		if err != nil {
 			return nil, err
 		}
-		id := e.AccessID
-		return &sftpFS{c: c, label: a.connection.DeviceName + " (SFTP)", keep: func() { s.access.get(id, sid) }}, nil
+		return &sftpFS{c: c, label: a.connection.DeviceName + " (SFTP)", access: a}, nil
 	case "drive":
 		if s.drive == nil {
 			return nil, errors.New("the transfer drive is not available")
@@ -291,8 +303,6 @@ func (s *Server) runCopy(ctx context.Context, r *http.Request, job *CopyJob, src
 	s.copies.update(job, func(j *CopyJob) { j.Status, j.TotalBytes, j.TotalFiles = "copying", total, files })
 
 	for _, it := range items {
-		src.touch()
-		dst.touch()
 		if it.dir {
 			if err := dst.MkdirAll(it.dst); err != nil {
 				fail(fmt.Errorf("create folder %s: %w", it.dst, err))
@@ -394,12 +404,12 @@ func (s *Server) handleStartCopy(w http.ResponseWriter, r *http.Request) {
 	}
 	src, err := s.openEndpoint(r, req.Source)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "source_unavailable", "Source: "+err.Error())
+		writeEndpointError(w, "source", err)
 		return
 	}
 	dst, err := s.openEndpoint(r, req.Destination)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "destination_unavailable", "Destination: "+err.Error())
+		writeEndpointError(w, "destination", err)
 		return
 	}
 	if fi, err := dst.Stat(dir); err != nil || !fi.IsDir() {
@@ -416,7 +426,10 @@ func (s *Server) handleStartCopy(w http.ResponseWriter, r *http.Request) {
 	s.copies.mu.Unlock()
 	// Detached request for audit attribution (user and IP) after this handler returns.
 	bg := r.Clone(context.WithoutCancel(r.Context()))
+	releaseSrc, releaseDst := src.hold(), dst.hold()
 	go func() {
+		defer releaseSrc()
+		defer releaseDst()
 		defer func() {
 			if v := recover(); v != nil {
 				slog.Error("copy job panic", "panic", v)

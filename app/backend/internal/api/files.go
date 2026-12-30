@@ -26,7 +26,8 @@ import (
 //
 // An access session is an authenticated SSH connection that emremote holds
 // on behalf of one browser session. It is closed after 10 minutes without
-// use, after 1 hour in total, on logout and when the connection is deleted.
+// use, after 1 hour in total (a transfer that is running is finished first), on
+// logout, when the connection is deleted and when the server closes it.
 
 const (
 	accessIdle     = 10 * time.Minute
@@ -45,7 +46,31 @@ type sshAccess struct {
 
 	mu       sync.Mutex
 	lastUsed time.Time
+	running  int // transfers in progress
 	sftp     *sftp.Client
+}
+
+// hold marks a transfer as running, so the session is not closed under it. Call the result when it is done.
+func (a *sshAccess) hold() (release func()) {
+	a.mu.Lock()
+	a.running++
+	a.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			a.mu.Lock()
+			a.running--
+			a.lastUsed = time.Now()
+			a.mu.Unlock()
+		})
+	}
+}
+
+// overdue reports whether the session has reached one of its time limits.
+func (a *sshAccess) overdue(now time.Time) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.running == 0 && (now.Sub(a.lastUsed) > accessIdle || now.Sub(a.created) > accessLifetime)
 }
 
 func (a *sshAccess) sftpClient() (*sftp.Client, error) {
@@ -143,12 +168,7 @@ func (r *accessRegistry) closeConnection(connID string) {
 
 func (r *accessRegistry) sweep() {
 	now := time.Now()
-	r.remove(func(a *sshAccess) bool {
-		a.mu.Lock()
-		idle := now.Sub(a.lastUsed)
-		a.mu.Unlock()
-		return idle > accessIdle || now.Sub(a.created) > accessLifetime
-	})
+	r.remove(func(a *sshAccess) bool { return a.overdue(now) })
 }
 
 func (r *accessRegistry) closeAll() { r.remove(func(*sshAccess) bool { return true }) }
@@ -242,6 +262,12 @@ func (s *Server) handleOpenSSHAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	keep = true
+	// When the server closes the connection (a reboot, a restarted SSH service), forget it: the next request is then
+	// answered with "expired" and the browser opens a new one, instead of failing on a dead connection.
+	go func() {
+		_ = client.Wait()
+		s.access.remove(func(x *sshAccess) bool { return x == a })
+	}()
 	s.audit(r, "ssh.access", "connection", c.ID, targetName, true, map[string]any{"device_id": c.DeviceID, "username": username})
 	writeJSON(w, http.StatusCreated, map[string]any{"id": a.ID, "username": username, "idle_timeout_s": int(accessIdle.Seconds())})
 }
@@ -393,6 +419,7 @@ func (s *Server) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
 		remoteErr(w, err)
 		return
 	}
+	defer a.hold()()
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "no-store")
@@ -441,6 +468,7 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_path", "Invalid file name")
 		return
 	}
+	defer a.hold()()
 	// Large uploads outlive the server's default read timeout.
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(time.Now().Add(6 * time.Hour))

@@ -74,19 +74,26 @@ export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () =>
   );
 }
 
-/** Copies text to the clipboard, with a fallback for non-secure contexts (plain HTTP on the LAN). */
-export async function copyText(value: string) {
+/**
+ * Copies text to the clipboard, with a fallback for non-secure contexts (plain HTTP on the LAN) and for browsers that
+ * refuse after a wait. Resolves with whether it worked.
+ */
+export async function copyText(value: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(value);
+    return true;
   } catch {
     const ta = document.createElement("textarea");
     ta.value = value;
     ta.style.position = "fixed";
     ta.style.opacity = "0";
-    document.body.appendChild(ta);
+    // An open dialog takes the focus back from anything outside it, which would leave nothing selected.
+    const dialogs = document.querySelectorAll('[role="dialog"]');
+    (dialogs[dialogs.length - 1] ?? document.body).appendChild(ta);
     ta.select();
-    document.execCommand("copy");
+    const ok = document.execCommand("copy");
     ta.remove();
+    return ok;
   }
 }
 
@@ -95,7 +102,7 @@ export function CopyButton({ value, label, className }: { value: string; label?:
   const copy = async (e: React.MouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
-    await copyText(value);
+    if (!(await copyText(value))) return;
     setDone(true);
     setTimeout(() => setDone(false), 1200);
   };

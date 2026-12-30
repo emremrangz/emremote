@@ -8,6 +8,8 @@ type State =
   | { status: "setup"; tokenRequired: boolean }
   /** No accounts, but this server was set up before: the database looks lost. */
   | { status: "blocked" }
+  /** The server did not answer (or could not check the sign-in), so nobody knows yet whether it is still valid. */
+  | { status: "unreachable" }
   | { status: "anonymous"; notice?: string }
   | { status: "authenticated"; user: User; expiresAt: string };
 
@@ -39,9 +41,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (e instanceof ApiError && e.status === 401) {
         const s = await get<{ setup_required: boolean; token_required?: boolean; setup_blocked?: boolean }>("/api/setup").catch(() => ({ setup_required: false, token_required: false, setup_blocked: false }));
         setState(s.setup_blocked ? { status: "blocked" } : s.setup_required ? { status: "setup", tokenRequired: !!s.token_required } : { status: "anonymous", notice: e.code === "vault_locked" || e.code === "session_ended" ? e.message : undefined });
-      } else {
-        // Server unreachable: show login, which will surface the error on submit.
+      } else if (e instanceof ApiError && e.status > 0 && e.status < 500) {
         setState({ status: "anonymous" });
+      } else {
+        // No answer says nothing about the sign-in: do not show the sign-in screen to someone who is signed in.
+        setState((s) => (s.status === "authenticated" ? s : { status: "unreachable" }));
       }
     }
   }, [accept]);
@@ -49,6 +53,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  const unreachable = state.status === "unreachable";
+  useEffect(() => {
+    if (!unreachable) return;
+    const t = setInterval(refresh, 3000);
+    window.addEventListener("online", refresh);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener("online", refresh);
+    };
+  }, [unreachable, refresh]);
 
   useEffect(
     () =>
